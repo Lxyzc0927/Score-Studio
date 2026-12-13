@@ -54,6 +54,58 @@ def midi_to_name(midi: int, fifths: int = 0) -> str:
     return f"{table[midi % 12]}{octave}"
 
 
+def probe_audio_tags(input_path: str):
+    """使用 ffprobe 提取音频内嵌元数据与编码参数（缺失时安全返回空字典）"""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "quiet",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        input_path,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return {}
+        info = json.loads(proc.stdout)
+    except Exception:
+        return {}
+
+    fmt = info.get("format") or {}
+    raw_tags = fmt.get("tags") or {}
+    tags = {}
+    for k, v in raw_tags.items():
+        lk = str(k).strip().lower()
+        sv = str(v).strip()
+        if not sv:
+            continue
+        if lk in ("title", "artist", "album", "album_artist", "composer", "date", "genre"):
+            tags[lk] = sv[:160]
+
+    audio_stream = next((s for s in (info.get("streams") or []) if s.get("codec_type") == "audio"), {})
+    out = {}
+    if tags:
+        out["tags"] = tags
+    if audio_stream.get("codec_name"):
+        out["codec"] = str(audio_stream["codec_name"])
+    if audio_stream.get("channels"):
+        out["channels"] = int(audio_stream["channels"])
+    if audio_stream.get("sample_rate"):
+        try:
+            out["sourceSampleRate"] = int(audio_stream["sample_rate"])
+        except Exception:
+            pass
+    if fmt.get("bit_rate"):
+        try:
+            out["bitrateKbps"] = round(int(fmt["bit_rate"]) / 1000.0)
+        except Exception:
+            pass
+    return out
+
+
 def decode_audio_to_wav(input_path: str, max_seconds: float = 420.0):
     """使用 FFmpeg 将任意音视频转为单声道 22050Hz 16-bit WAV"""
     tmp_fd, tmp_wav = tempfile.mkstemp(suffix=".wav", prefix="astra_dsp_")
@@ -213,13 +265,23 @@ def rms_to_dynamic(rms_ratio: float) -> str:
     return "ff"
 
 
-def analyze_audio(input_path: str, max_measures: int = 96):
+def analyze_audio(input_path: str, max_measures: int = 160):
+    media_info = probe_audio_tags(input_path)
     sr, samples = decode_audio_to_wav(input_path)
     duration = len(samples) / float(sr)
 
     freqs, times, spec = compute_stft_mag(samples, sr, n_fft=4096, hop=512)
     midi_nums, fb = build_midi_filterbank(freqs, midi_min=28, midi_max=96)
     piano_roll = spec @ fb.T  # shape: (n_frames, n_notes)
+
+    # 频谱质心、高频能量占比与瞬态特征（辅助判断乐器编制与是否存在鼓点）
+    spec_sum = spec.sum(axis=1) + 1e-8
+    centroid_frames = (spec @ freqs) / spec_sum
+    mean_centroid = float(np.median(centroid_frames)) if len(centroid_frames) > 0 else 1000.0
+    high_freq_mask = freqs >= 4000.0
+    low_freq_mask = (freqs >= 40.0) & (freqs <= 250.0)
+    high_ratio = float(spec[:, high_freq_mask].sum() / (spec.sum() + 1e-8))
+    low_ratio = float(spec[:, low_freq_mask].sum() / (spec.sum() + 1e-8))
 
     # 构建 12 维色度矩阵
     chroma_frames = np.zeros((piano_roll.shape[0], 12), dtype=np.float32)
@@ -238,6 +300,7 @@ def analyze_audio(input_path: str, max_measures: int = 96):
     # 计算每小节 RMS、和弦、低音区与高音区主音符、起音密度
     measure_rms = []
     measure_raw = []
+    detected_midi_set = []
     for m_idx in range(total_measures):
         t0 = m_idx * sec_per_measure
         t1 = min(duration, (m_idx + 1) * sec_per_measure)
@@ -252,11 +315,10 @@ def analyze_audio(input_path: str, max_measures: int = 96):
             measure_raw.append((t0, t1, rms, "N.C.", [], [], 0))
             continue
 
-        sub_roll = piano_roll[f_mask]
         sub_chroma = chroma_frames[f_mask].mean(axis=0)
         chord = detect_chord(sub_chroma)
 
-        # 拆成 4 拍子段，提取每拍最显著的低音 (MIDI < 60) 与高音 (MIDI >= 60)
+        # 拆成 4 拍子段，提取每拍最显著的低音 (MIDI < 60) 与高音 (MIDI >= 60)，并做轻度八度泛音去重
         bass_events = []
         melody_events = []
         bass_idx = midi_nums < 60
@@ -268,36 +330,38 @@ def analyze_audio(input_path: str, max_measures: int = 96):
             b_mask = (times >= bt0) & (times < bt1)
             if not np.any(b_mask):
                 continue
-            b_roll = piano_roll[b_mask].mean(axis=0)
+            b_roll = piano_roll[b_mask].mean(axis=0).copy()
             peak_val = float(np.max(b_roll))
             if peak_val < 1e-4:
                 continue
 
+            # 轻度泛音抑制：若某音高恰为低八度强基音的 2 倍频且能量更弱，适当衰减避免泛音淹没主旋律
+            suppressed = b_roll.copy()
+            for k in range(12, len(suppressed)):
+                if b_roll[k - 12] > b_roll[k] * 1.25:
+                    suppressed[k] *= 0.62
+
             # 低音：取最显著的 1~2 个低音峰
-            b_slice = b_roll[bass_idx]
+            b_slice = suppressed[bass_idx]
             b_midis = midi_nums[bass_idx]
-            if len(b_slice) > 0 and float(np.max(b_slice)) > peak_val * 0.25:
+            if len(b_slice) > 0 and float(np.max(b_slice)) > peak_val * 0.22:
+                b_max = float(np.max(b_slice))
                 top_b = np.argsort(b_slice)[::-1][:2]
-                pitches = [
-                    midi_to_name(int(b_midis[k]), fifths)
-                    for k in top_b
-                    if b_slice[k] > float(np.max(b_slice)) * 0.55
-                ]
-                if pitches:
-                    bass_events.append({"beat": b, "pitches": pitches})
+                picked_b = [int(b_midis[k]) for k in top_b if b_slice[k] > b_max * 0.52]
+                if picked_b:
+                    detected_midi_set.extend(picked_b)
+                    bass_events.append({"beat": b, "pitches": [midi_to_name(m, fifths) for m in picked_b]})
 
             # 高音：取最显著的 1~3 个旋律/和声峰
-            t_slice = b_roll[treb_idx]
+            t_slice = suppressed[treb_idx]
             t_midis = midi_nums[treb_idx]
-            if len(t_slice) > 0 and float(np.max(t_slice)) > peak_val * 0.25:
+            if len(t_slice) > 0 and float(np.max(t_slice)) > peak_val * 0.22:
+                t_max = float(np.max(t_slice))
                 top_t = np.argsort(t_slice)[::-1][:3]
-                pitches = [
-                    midi_to_name(int(t_midis[k]), fifths)
-                    for k in top_t
-                    if t_slice[k] > float(np.max(t_slice)) * 0.50
-                ]
-                if pitches:
-                    melody_events.append({"beat": b, "pitches": pitches})
+                picked_t = [int(t_midis[k]) for k in top_t if t_slice[k] > t_max * 0.48]
+                if picked_t:
+                    detected_midi_set.extend(picked_t)
+                    melody_events.append({"beat": b, "pitches": [midi_to_name(m, fifths) for m in picked_t]})
 
         # 计算起音密度（用于判定密集跑动/高潮）
         flux_slice = flux[f_mask[:-1]] if len(flux) == len(times) - 1 else flux[:1]
@@ -314,8 +378,13 @@ def analyze_audio(input_path: str, max_measures: int = 96):
     max_rms = max(max_rms, 1e-6)
 
     measures_out = []
+    chord_counts = {}
+    total_onsets = 0
     for idx, (t0, t1, rms, chord, bass_events, melody_events, onset_count) in enumerate(measure_raw):
         ratio = rms / max_rms
+        total_onsets += onset_count
+        if chord and chord != "N.C.":
+            chord_counts[chord] = chord_counts.get(chord, 0) + 1
         density = "dense" if onset_count >= 10 else "moderate" if onset_count >= 5 else "sparse"
         measures_out.append(
             {
@@ -332,32 +401,73 @@ def analyze_audio(input_path: str, max_measures: int = 96):
             }
         )
 
-    # 基于小节总数与能量曲线生成结构段落建议
+    # 基于小节总数与能量起伏生成更贴合音乐段落的结构建议
     sections = []
     if total_measures <= 8:
         sections.append({"name": "主题", "startMeasure": 1, "endMeasure": total_measures})
     else:
-        intro_end = min(4, max(2, total_measures // 6))
-        outro_start = max(intro_end + 4, total_measures - min(4, max(2, total_measures // 7)) + 1)
+        ratios = [m["energyRatio"] for m in measures_out]
+        peak_m = int(np.argmax(ratios)) + 1
+        intro_end = min(8, max(2, total_measures // 7))
+        outro_start = max(intro_end + 4, total_measures - min(8, max(2, total_measures // 7)) + 1)
         mid_len = outro_start - intro_end - 1
         a_end = intro_end + max(2, mid_len // 2)
         sections.append({"name": "前奏", "startMeasure": 1, "endMeasure": intro_end})
         sections.append({"name": "A段", "rehearsal": "A", "startMeasure": intro_end + 1, "endMeasure": a_end})
         if a_end + 1 < outro_start:
-            sections.append({"name": "B段", "rehearsal": "B", "startMeasure": a_end + 1, "endMeasure": outro_start - 1})
+            b_label = "高潮/B段" if a_end < peak_m < outro_start else "B段"
+            sections.append({"name": b_label, "rehearsal": "B", "startMeasure": a_end + 1, "endMeasure": outro_start - 1})
         sections.append({"name": "尾声", "rehearsal": "C", "startMeasure": outro_start, "endMeasure": total_measures})
 
-    return {
+    avg_onsets = total_onsets / max(1, total_measures)
+    percussion_likely = bool(high_ratio > 0.14 and avg_onsets >= 6.5)
+    if percussion_likely:
+        texture_hint = "含明显高频瞬态与节奏打击层（倾向乐队/流行多乐器编配）"
+    elif mean_centroid < 950:
+        texture_hint = "频谱温润偏中低频（倾向钢琴独奏、大提琴或抒情器乐）"
+    elif mean_centroid < 1750:
+        texture_hint = "频谱均衡自然（倾向钢琴、木吉他或室内乐合奏）"
+    else:
+        texture_hint = "频谱明亮丰富（倾向弦乐、管乐、人声伴奏或亮色合成音色）"
+
+    pitch_range = None
+    if detected_midi_set:
+        lo_m = int(np.percentile(detected_midi_set, 2))
+        hi_m = int(np.percentile(detected_midi_set, 98))
+        pitch_range = {
+            "lowest": midi_to_name(lo_m, fifths),
+            "highest": midi_to_name(hi_m, fifths),
+            "minMidi": lo_m,
+            "maxMidi": hi_m,
+        }
+
+    top_chords = [c for c, _ in sorted(chord_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:8]]
+
+    result = {
         "sourceFile": os.path.basename(input_path),
+        "sourceType": "audio",
         "durationSeconds": round(duration, 2),
         "sampleRate": int(sr),
         "estimatedBpm": bpm,
         "timeSignature": {"beats": beats_per_measure, "beatType": 4},
         "keySignature": key_info,
         "totalMeasures": total_measures,
+        "pitchRange": pitch_range,
+        "topChords": top_chords,
+        "timbreProfile": {
+            "spectralCentroidHz": round(mean_centroid, 1),
+            "lowBandRatio": round(low_ratio, 3),
+            "highBandRatio": round(high_ratio, 3),
+            "avgOnsetsPerMeasure": round(avg_onsets, 2),
+            "percussionLikely": percussion_likely,
+            "textureHint": texture_hint,
+        },
         "suggestedSections": sections,
         "measures": measures_out,
     }
+    if media_info:
+        result["mediaInfo"] = media_info
+    return result
 
 
 def main():
@@ -367,7 +477,7 @@ def main():
 
     input_path = sys.argv[1]
     output_path = sys.argv[2]
-    max_measures = int(sys.argv[3]) if len(sys.argv) > 3 else 64
+    max_measures = int(sys.argv[3]) if len(sys.argv) > 3 else 160
 
     result = analyze_audio(input_path, max_measures=max_measures)
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)

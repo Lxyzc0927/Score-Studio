@@ -13,6 +13,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  analyzeAudioFile,
+  analyzeMidiFile,
+  detectInputKind,
+  formatAnalysisHumanSummary,
+  formatAnalysisReportForPrompt
+} from './audio-analyzer.mjs';
 import { DEFAULT_COMPACT_THRESHOLD_RATIO, DEFAULT_CONTEXT_WINDOW_TOKENS } from './config-store.mjs';
 import { musicXmlToMidiBuffer } from './midi-converter.mjs';
 import {
@@ -40,7 +47,8 @@ const CHAT_SYSTEM_PROMPT = `你是 Astra Score Studio 的专业 AI 制谱与编�
 
 【对话原则】
 - 回复直接、有条理，每次聚焦最关键的 2~4 个决策点，主动给出推荐默认方案供用户快速拍板。
-- 普通讨论阶段不要输出冗长的原始 JSON 或整段 MusicXML，等细节明确后提示用户可直接点击「开始扒谱」生成并自动入库（届时你的完整对话共识会自动传入扒谱流水线）。
+- 当上下文中出现「【已解码并提取的上传音频/MIDI 真实内容报告】」时，说明后端 FFmpeg + 声学 DSP / MIDI 引擎已经完成了用户上传文件的真实解码与逐小节提取（含时长、BPM、调性、和弦走向、高低音轮廓、力度起伏、频谱织体线索与曲式段落）。你必须直接基于这份真实解析数据回答用户的音乐问题、指出具体小节/和声/速度细节并协助制定扒谱方案，绝不可声称“只能看到文件名”或“无法读取音频内容”。
+- 普通讨论阶段不要输出冗长的原始 JSON 或整段 MusicXML，等细节明确后提示用户可直接点击「开始扒谱」生成并自动入库（届时你的完整对话共识与已解析的音频都会自动传入扒谱流水线）。
 - 如果用户在对话中明确要求你「现在直接输出完整乐谱 JSON / MusicXML」，则按 ScoreSpec JSON 协议输出完整可编译的 \`\`\`json 代码块（必须含 parts 与每小节精确守恒的拍数），后端会自动编译校验并生成「载入画布」按钮。
 - 严禁编造或泄露任何 API Key、令牌或不存在的曲目出处。`;
 
@@ -182,36 +190,59 @@ export class ChatManager {
     fs.renameSync(tmp, file);
   }
 
-  _formatScoreContextBlock(scoreContext) {
+  _publicAttachment(att) {
+    if (!att) return null;
+    return {
+      id: att.id,
+      filename: att.filename,
+      kind: att.kind,
+      sizeBytes: att.sizeBytes,
+      durationSeconds: att.durationSeconds,
+      estimatedBpm: att.estimatedBpm,
+      keySignature: att.keySignature,
+      totalMeasures: att.totalMeasures,
+      topChords: att.topChords || [],
+      pitchRange: att.pitchRange || null,
+      timbreProfile: att.timbreProfile || null,
+      humanSummary: att.humanSummary || '',
+      uploadedAt: att.uploadedAt
+    };
+  }
+
+  _formatScoreContextBlock(scoreContext, attachedAudio = null) {
     if (!scoreContext || typeof scoreContext !== 'object') return '';
     const bits = [];
-    if (scoreContext.title) bits.push(`曲名：${scoreContext.title}`);
+    if (scoreContext.title && scoreContext.title !== '暂无曲目') bits.push(`曲名：${scoreContext.title}`);
     if (scoreContext.subtitleCn || scoreContext.subtitleEn) {
       bits.push(`来源作品：${[scoreContext.subtitleCn, scoreContext.subtitleEn].filter(Boolean).join(' / ')}`);
     }
     if (scoreContext.composer) bits.push(`作曲：${scoreContext.composer}`);
     if (scoreContext.arranger) bits.push(`改编/编曲：${scoreContext.arranger}`);
-    if (scoreContext.keySignature) bits.push(`调性：${scoreContext.keySignature}`);
-    if (scoreContext.timeSignature) bits.push(`拍号：${scoreContext.timeSignature}`);
+    if (scoreContext.keySignature && scoreContext.keySignature !== '—') bits.push(`调性：${scoreContext.keySignature}`);
+    if (scoreContext.timeSignature && scoreContext.timeSignature !== '—') bits.push(`拍号：${scoreContext.timeSignature}`);
     if (scoreContext.totalMeasures) bits.push(`小节数：${scoreContext.totalMeasures}`);
     if (Array.isArray(scoreContext.parts) && scoreContext.parts.length > 0) {
       bits.push(`当前声部：${scoreContext.parts.map((p) => p.name || p.slug || p).join('、')}`);
     }
-    if (scoreContext.attachedAudioName) {
-      bits.push(`待上传音频/MIDI 文件：${scoreContext.attachedAudioName}`);
+    if (!attachedAudio && scoreContext.attachedAudioName) {
+      bits.push(`待解析音频/MIDI 文件：${scoreContext.attachedAudioName}`);
     }
     if (bits.length === 0) return '';
     return `【当前画布与曲目参考上下文】\n${bits.join(' | ')}`;
   }
 
   /**
-   * 构造发送给 OpenAI API 的有效消息数组（系统提示 + 压缩摘要 + 当前活跃消息）
+   * 构造发送给 OpenAI API 的有效消息数组（系统提示 + 已解析音频报告 + 压缩摘要 + 当前活跃消息）
    */
-  _buildApiMessages(session, { scoreContext = null } = {}) {
+  _buildApiMessages(session, { scoreContext = null, includeMultimodalAudio = false, runtimeCfg = null } = {}) {
     const msgs = [];
-    const ctxBlock = this._formatScoreContextBlock(scoreContext || session.scoreContext);
-    const sysText = ctxBlock ? `${CHAT_SYSTEM_PROMPT}\n\n${ctxBlock}` : CHAT_SYSTEM_PROMPT;
-    msgs.push({ role: 'system', content: sysText });
+    const ctxBlock = this._formatScoreContextBlock(scoreContext || session.scoreContext, session.attachedAudio);
+    const sysParts = [CHAT_SYSTEM_PROMPT];
+    if (ctxBlock) sysParts.push(ctxBlock);
+    if (session.attachedAudio?.promptReport) {
+      sysParts.push(session.attachedAudio.promptReport);
+    }
+    msgs.push({ role: 'system', content: sysParts.join('\n\n') });
 
     if (session.compactedSummary) {
       msgs.push({
@@ -220,10 +251,49 @@ export class ChatManager {
       });
     }
 
-    for (const m of session.messages) {
-      if (m.inContext === false) continue;
-      if (m.role !== 'user' && m.role !== 'assistant') continue;
-      msgs.push({ role: m.role, content: m.content });
+    const active = session.messages.filter(
+      (m) => m.inContext !== false && (m.role === 'user' || m.role === 'assistant')
+    );
+
+    // 可选多模态原生音频块（仅在显式开启 sendAudioInput 且为 <=10MB 的 wav/mp3 时附加到最新一条用户消息）
+    let audioPart = null;
+    if (
+      includeMultimodalAudio &&
+      runtimeCfg?.sendAudioInput &&
+      session.attachedAudio?.kind === 'audio' &&
+      session.attachedAudio?.savedPath &&
+      fs.existsSync(session.attachedAudio.savedPath)
+    ) {
+      const ext = path.extname(session.attachedAudio.savedPath).toLowerCase().replace('.', '');
+      if ((ext === 'mp3' || ext === 'wav') && fs.statSync(session.attachedAudio.savedPath).size <= 10 * 1024 * 1024) {
+        audioPart = {
+          type: 'input_audio',
+          input_audio: {
+            data: fs.readFileSync(session.attachedAudio.savedPath).toString('base64'),
+            format: ext
+          }
+        };
+      }
+    }
+
+    let lastUserIdx = -1;
+    for (let i = active.length - 1; i >= 0; i--) {
+      if (active[i].role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+
+    for (let i = 0; i < active.length; i++) {
+      const m = active[i];
+      if (audioPart && i === lastUserIdx) {
+        msgs.push({
+          role: 'user',
+          content: [{ type: 'text', text: String(m.content || '') }, audioPart]
+        });
+      } else {
+        msgs.push({ role: m.role, content: m.content });
+      }
     }
     return msgs;
   }
@@ -279,6 +349,7 @@ export class ChatManager {
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
       scoreContext: session.scoreContext || null,
+      attachedAudio: this._publicAttachment(session.attachedAudio),
       compactedSummary: session.compactedSummary || '',
       compactionCount: session.compactionCount || 0,
       lastCompactedAt: session.lastCompactedAt || null,
@@ -320,6 +391,7 @@ export class ChatManager {
       autoCompact: typeof autoCompact === 'boolean' ? autoCompact : cfg.autoCompact !== false,
       compactThresholdRatio: cfg.compactThresholdRatio || DEFAULT_COMPACT_THRESHOLD_RATIO,
       scoreContext: scoreContext || null,
+      attachedAudio: null,
       compactedSummary: '',
       compactionCount: 0,
       lastCompactedAt: null,
@@ -372,6 +444,145 @@ export class ChatManager {
       return { ok: true, sessionId, stopped: true };
     }
     return { ok: true, sessionId, stopped: false };
+  }
+
+  /**
+   * 为当前对话会话上传并实时解析音频/视频/MIDI 文件，将真实声学/音符报告注入 272K 对话上下文
+   */
+  async attachMedia(sessionId, { filename = '', buffer = null } = {}) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      const err = new Error(`找不到对话会话: ${sessionId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (!buffer || buffer.length === 0) {
+      const err = new Error('上传的音频或 MIDI 文件内容为空');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const cleanName = path.basename(String(filename || 'audio.mp3'));
+    const kind = detectInputKind(cleanName);
+    if (kind === 'unknown') {
+      const err = new Error(`不支持的附件格式「${cleanName}」，支持 mp3 / wav / flac / m4a / ogg / mp4 / webm / mid / midi`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const attDir = path.join(this.chatsDir, sessionId, 'attachment');
+    fs.rmSync(attDir, { recursive: true, force: true });
+    fs.mkdirSync(attDir, { recursive: true });
+
+    const ext = path.extname(cleanName).toLowerCase() || (kind === 'midi' ? '.mid' : '.wav');
+    const savedPath = path.join(attDir, `input${ext}`);
+    const analysisPath = path.join(attDir, 'analysis.json');
+    fs.writeFileSync(savedPath, buffer);
+
+    let analysisData;
+    if (kind === 'audio') {
+      analysisData = await analyzeAudioFile(savedPath, analysisPath, {
+        rootDir: this.rootDir,
+        timeoutMs: 85_000,
+        maxMeasures: 160
+      });
+    } else {
+      analysisData = analyzeMidiFile(savedPath, analysisPath);
+    }
+
+    const promptReport = formatAnalysisReportForPrompt(analysisData, {
+      maxMeasures: 120,
+      fileNameOverride: cleanName
+    });
+    const humanSummary = formatAnalysisHumanSummary(analysisData, cleanName);
+    const nowIso = new Date().toISOString();
+
+    session.attachedAudio = {
+      id: generateId('att'),
+      filename: cleanName,
+      kind,
+      sizeBytes: buffer.length,
+      ext,
+      savedPath,
+      analysisPath,
+      durationSeconds: Number(analysisData.durationSeconds || 0),
+      estimatedBpm: analysisData.estimatedBpm || null,
+      keySignature: analysisData.keySignature || null,
+      totalMeasures: Number(analysisData.totalMeasures || 0),
+      topChords: Array.isArray(analysisData.topChords) ? analysisData.topChords : [],
+      pitchRange: analysisData.pitchRange || null,
+      timbreProfile: analysisData.timbreProfile || null,
+      humanSummary,
+      promptReport,
+      uploadedAt: nowIso
+    };
+
+    const durSec = Math.max(0, Math.round(session.attachedAudio.durationSeconds));
+    const durLabel = `${Math.floor(durSec / 60)}:${String(durSec % 60).padStart(2, '0')}`;
+    const notice = {
+      id: generateId('msg'),
+      role: 'system_notice',
+      kind: 'audio_attachment',
+      summary: humanSummary,
+      summaryLabel: '查看已提取的声学与乐理特征',
+      content: `已解析${kind === 'midi' ? ' MIDI ' : '音频'}「${cleanName}」：时长 ${durLabel} · ${session.attachedAudio.estimatedBpm || '—'} BPM · ${session.attachedAudio.keySignature?.name || 'C major'} · 约 ${session.attachedAudio.totalMeasures} 小节（模型已可直接读取其和弦、旋律、力度与结构）`,
+      createdAt: nowIso,
+      inContext: false
+    };
+
+    session.messages.push(notice);
+    session.updatedAt = nowIso;
+    session._usageAnchorMsgId = null;
+    session._usageAnchorTokens = null;
+    this._saveSession(session);
+
+    return {
+      ok: true,
+      sessionId,
+      attachedAudio: this._publicAttachment(session.attachedAudio),
+      notice,
+      contextStats: this.computeContextStats(session)
+    };
+  }
+
+  removeAttachment(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      const err = new Error(`找不到对话会话: ${sessionId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    session.attachedAudio = null;
+    session.updatedAt = new Date().toISOString();
+    session._usageAnchorMsgId = null;
+    session._usageAnchorTokens = null;
+    const attDir = path.join(this.chatsDir, sessionId, 'attachment');
+    try {
+      fs.rmSync(attDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    this._saveSession(session);
+    return {
+      ok: true,
+      sessionId,
+      contextStats: this.computeContextStats(session)
+    };
+  }
+
+  /**
+   * 供 TranscribeManager 复用对话阶段已上传并解析完成的音频/MIDI 文件与分析结果
+   */
+  getSessionAttachmentPaths(sessionId) {
+    const session = this.sessions.get(sessionId);
+    const att = session?.attachedAudio;
+    if (!att || !att.savedPath || !fs.existsSync(att.savedPath)) return null;
+    return {
+      filename: att.filename,
+      kind: att.kind,
+      savedPath: att.savedPath,
+      analysisPath: att.analysisPath && fs.existsSync(att.analysisPath) ? att.analysisPath : null
+    };
   }
 
   /**
@@ -813,7 +1024,10 @@ export class ChatManager {
     let apiUsage = null;
 
     try {
-      const apiMessages = this._buildApiMessages(session);
+      const apiMessages = this._buildApiMessages(session, {
+        includeMultimodalAudio: true,
+        runtimeCfg
+      });
       const completion = await streamOpenAiCompletion({
         config: runtimeCfg,
         messages: apiMessages,

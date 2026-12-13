@@ -30,8 +30,29 @@ export class LibraryStore {
     this.rootDir = rootDir;
     this.presetsDir = path.join(rootDir, 'public', 'scores');
     this.libraryDir = path.join(rootDir, 'data', 'library');
+    this.stateFile = path.join(rootDir, 'data', 'library-state.json');
     fs.mkdirSync(this.presetsDir, { recursive: true });
     fs.mkdirSync(this.libraryDir, { recursive: true });
+  }
+
+  _readHiddenPresets() {
+    if (!fs.existsSync(this.stateFile)) return new Set();
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8'));
+      const list = Array.isArray(raw?.hiddenPresets) ? raw.hiddenPresets : [];
+      return new Set(list.filter((id) => typeof id === 'string' && /^[a-zA-Z0-9._-]+$/.test(id)));
+    } catch {
+      return new Set();
+    }
+  }
+
+  _writeHiddenPresets(hiddenSet) {
+    fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+    const payload = {
+      hiddenPresets: [...hiddenSet],
+      updatedAt: new Date().toISOString()
+    };
+    fs.writeFileSync(this.stateFile, JSON.stringify(payload, null, 2), 'utf8');
   }
 
   /**
@@ -132,8 +153,25 @@ export class LibraryStore {
     return results;
   }
 
+  listHiddenPresets() {
+    const hidden = this._readHiddenPresets();
+    if (hidden.size === 0) return [];
+    const allPresets = this._scanDirectory(this.presetsDir, true);
+    return allPresets
+      .filter((p) => hidden.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        title: p.title || p.id,
+        subtitleCn: p.subtitleCn || '',
+        subtitleEn: p.subtitleEn || '',
+        totalMeasures: p.totalMeasures,
+        partsCount: (p.parts || []).length
+      }));
+  }
+
   listScores() {
-    const presets = this._scanDirectory(this.presetsDir, true);
+    const hidden = this._readHiddenPresets();
+    const presets = this._scanDirectory(this.presetsDir, true).filter((s) => !hidden.has(s.id));
     const userScores = this._scanDirectory(this.libraryDir, false);
 
     // 预置曲优先（默认钢琴独奏排第一，四重奏排第二），其后按更新时间倒序
@@ -147,10 +185,13 @@ export class LibraryStore {
     return [...presets, ...userScores];
   }
 
-  _locateScoreDir(id) {
+  _locateScoreDir(id, { includeHidden = false } = {}) {
     if (!id || !/^[a-zA-Z0-9._-]+$/.test(id)) return null;
     const presetDir = path.join(this.presetsDir, id);
     if (fs.existsSync(path.join(presetDir, 'meta.json'))) {
+      if (!includeHidden && this._readHiddenPresets().has(id)) {
+        return null;
+      }
       return { dirPath: presetDir, isPreset: true };
     }
     const libDir = path.join(this.libraryDir, id);
@@ -291,18 +332,66 @@ export class LibraryStore {
   }
 
   deleteScore(id) {
-    const loc = this._locateScoreDir(id);
+    const loc = this._locateScoreDir(id, { includeHidden: false });
     if (!loc) {
       const err = new Error(`找不到曲目: ${id}`);
       err.statusCode = 404;
       throw err;
     }
     if (loc.isPreset) {
-      const err = new Error('内置预置示范曲不允许删除');
-      err.statusCode = 403;
-      throw err;
+      // 预置示范曲采用可逆隐藏（写入 data/library-state.json），不破坏仓库只读资产，支持随时一键恢复
+      const hidden = this._readHiddenPresets();
+      hidden.add(id);
+      this._writeHiddenPresets(hidden);
+      const hiddenPresets = this.listHiddenPresets();
+      return {
+        ok: true,
+        deletedId: id,
+        isPreset: true,
+        hidden: true,
+        remainingCount: this.listScores().length,
+        hiddenPresetsCount: hiddenPresets.length,
+        hiddenPresets
+      };
     }
     fs.rmSync(loc.dirPath, { recursive: true, force: true });
-    return { ok: true, deletedId: id };
+    const hiddenPresets = this.listHiddenPresets();
+    return {
+      ok: true,
+      deletedId: id,
+      isPreset: false,
+      hidden: false,
+      remainingCount: this.listScores().length,
+      hiddenPresetsCount: hiddenPresets.length,
+      hiddenPresets
+    };
+  }
+
+  restorePresets(targetIds = null) {
+    const hidden = this._readHiddenPresets();
+    const requested = Array.isArray(targetIds)
+      ? targetIds.filter(Boolean)
+      : typeof targetIds === 'string' && targetIds.trim()
+        ? [targetIds.trim()]
+        : null;
+
+    const restoredIds = [];
+    for (const id of [...hidden]) {
+      if (!requested || requested.includes(id)) {
+        hidden.delete(id);
+        restoredIds.push(id);
+      }
+    }
+    this._writeHiddenPresets(hidden);
+    const scores = this.listScores();
+    const hiddenPresets = this.listHiddenPresets();
+    return {
+      ok: true,
+      restoredIds,
+      count: scores.length,
+      scores,
+      hiddenPresetsCount: hiddenPresets.length,
+      hiddenPresets
+    };
   }
 }

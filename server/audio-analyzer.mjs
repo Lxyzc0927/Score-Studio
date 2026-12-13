@@ -24,7 +24,7 @@ export function detectInputKind(fileName = '') {
 /**
  * 调用本地 Python + FFmpeg 声学分析脚本
  */
-export async function analyzeAudioFile(inputPath, outputJsonPath, { rootDir, signal, timeoutMs = 85_000, maxMeasures = 64 } = {}) {
+export async function analyzeAudioFile(inputPath, outputJsonPath, { rootDir, signal, timeoutMs = 85_000, maxMeasures = 160 } = {}) {
   const scriptPath = path.join(rootDir, 'scripts', 'audio_analyzer.py');
   if (!fs.existsSync(scriptPath)) {
     throw new Error(`找不到音频分析脚本: ${scriptPath}`);
@@ -235,4 +235,153 @@ export function buildBaselineScoreSpecFromAnalysis(analysis, options = {}) {
       }
     ]
   };
+}
+
+function fmtMmSs(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/**
+ * 将本地 DSP 声学分析或 MIDI 解析 JSON 格式化为高信息密度、极省 Token 的乐理报告，
+ * 供 272K 协作对话与正式扒谱模型直接读取音频/MIDI 的真实音乐内容。
+ */
+export function formatAnalysisReportForPrompt(analysis, { maxMeasures = 120, fileNameOverride = '' } = {}) {
+  if (!analysis || typeof analysis !== 'object') return '';
+  const isMidi = analysis.sourceType === 'midi' || Array.isArray(analysis.tracks);
+  const fileName = fileNameOverride || analysis.sourceFile || (isMidi ? 'uploaded.mid' : 'uploaded-audio');
+  const durationSec = Number(analysis.durationSeconds || 0);
+  const bpm = analysis.estimatedBpm || '未知';
+  const ts = analysis.timeSignature
+    ? `${analysis.timeSignature.beats || 4}/${analysis.timeSignature.beatType || 4}`
+    : '4/4';
+  const ks = analysis.keySignature?.name || 'C major';
+  const ksConf =
+    analysis.keySignature?.confidence !== undefined
+      ? `（置信度 ${(Number(analysis.keySignature.confidence) * 100).toFixed(0)}%）`
+      : '';
+  const totalMeasures = Number(analysis.totalMeasures || (analysis.measures || []).length || 0);
+
+  const lines = [];
+  lines.push(
+    `【已解码并提取的上传${isMidi ? ' MIDI ' : '音频'}真实内容报告（本地 ${isMidi ? 'MIDI 解析器' : 'FFmpeg + STFT/色度 DSP 声学引擎'}）】`
+  );
+  lines.push(`- 文件名：${fileName}`);
+  lines.push(
+    `- 基础参数：时长 ${fmtMmSs(durationSec)}（${durationSec.toFixed(1)}s） | 估计速度 ${bpm} BPM | 拍号 ${ts} | 估计调性 ${ks}${ksConf} | 总计约 ${totalMeasures} 小节`
+  );
+
+  // 内嵌音频标签（标题、艺术家、专辑等）
+  const tags = analysis.mediaInfo?.tags;
+  if (tags && Object.keys(tags).length > 0) {
+    const tagBits = Object.entries(tags).map(([k, v]) => `${k}=${v}`);
+    lines.push(`- 音频内嵌标签：${tagBits.join(' | ')}`);
+  }
+
+  // 音域、常用和弦与频谱编制线索
+  if (analysis.pitchRange?.lowest && analysis.pitchRange?.highest) {
+    lines.push(`- 检出有效音域：${analysis.pitchRange.lowest} ~ ${analysis.pitchRange.highest}`);
+  }
+  if (Array.isArray(analysis.topChords) && analysis.topChords.length > 0) {
+    lines.push(`- 高频主和弦：${analysis.topChords.join('、')}`);
+  }
+  if (analysis.timbreProfile) {
+    const tp = analysis.timbreProfile;
+    lines.push(
+      `- 声学织体线索：${tp.textureHint || ''}（频谱质心 ${tp.spectralCentroidHz}Hz，高频占比 ${Math.round((tp.highBandRatio || 0) * 100)}%，平均每小节起音 ${tp.avgOnsetsPerMeasure} 次，鼓点倾向：${tp.percussionLikely ? '是' : '否'}）`
+    );
+  }
+
+  // MIDI 音轨清单
+  if (Array.isArray(analysis.tracks) && analysis.tracks.length > 0) {
+    lines.push('- MIDI 音轨列表：');
+    for (const t of analysis.tracks) {
+      lines.push(
+        `  * Track ${t.index + 1}「${t.name}」Ch${(t.channel ?? 0) + 1} GM${t.program ?? 0}：${t.noteCount} 音符（${t.minPitch}~${t.maxPitch}）`
+      );
+    }
+  }
+
+  // 建议段落切分
+  if (Array.isArray(analysis.suggestedSections) && analysis.suggestedSections.length > 0) {
+    const secStr = analysis.suggestedSections
+      .map((s) => `${s.name}${s.rehearsal ? `[${s.rehearsal}]` : ''}(m.${s.startMeasure}-${s.endMeasure})`)
+      .join(' → ');
+    lines.push(`- 建议曲式段落：${secStr}`);
+  }
+
+  // 逐小节紧凑时间线（音频：和弦+力度+密度+每拍LH/RH显著音高；MIDI：每小节LH/RH精确音符）
+  const measures = Array.isArray(analysis.measures) ? analysis.measures : [];
+  if (measures.length > 0) {
+    const slice = measures.slice(0, maxMeasures);
+    lines.push(
+      `- 逐小节声学/音符轮廓（共展示 ${slice.length}/${measures.length} 小节，格式为 小节[起止秒] | 和弦 | 力度 | 密度 | LH低音 | RH旋律/和声）：`
+    );
+    for (const m of slice) {
+      const mNo = String(m.measure).padStart(2, '0');
+      if (isMidi) {
+        const fmtNotes = (arr) =>
+          (arr || [])
+            .slice(0, 10)
+            .map((n) => `b${n.beat}:${n.pitch}(${n.dur})`)
+            .join(' ');
+        const lhStr = fmtNotes(m.lh) || '—';
+        const rhStr = fmtNotes(m.rh) || '—';
+        lines.push(`  m.${mNo} | notes=${m.noteCount} | ${m.density || 'moderate'} | LH: ${lhStr} | RH: ${rhStr}`);
+      } else {
+        const fmtBeats = (arr) =>
+          (arr || [])
+            .map((ev) => `b${ev.beat}[${(ev.pitches || []).join(',')}]`)
+            .join(' ');
+        const lhStr = fmtBeats(m.lh) || '—';
+        const rhStr = fmtBeats(m.rh) || '—';
+        const span = m.startSec !== undefined ? `[${m.startSec}s-${m.endSec}s]` : '';
+        lines.push(
+          `  m.${mNo}${span} | ${m.chord || 'N.C.'} | ${m.dynamic || 'mf'} | ${m.density || 'moderate'} | LH: ${lhStr} | RH: ${rhStr}`
+        );
+      }
+    }
+    if (measures.length > slice.length) {
+      lines.push(`  …（后续尚有 ${measures.length - slice.length} 小节未展开，可按需聚焦特定片段）`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * 构建面向前端通知卡片展示的精炼人类可读声学摘要
+ */
+export function formatAnalysisHumanSummary(analysis, fileNameOverride = '') {
+  if (!analysis || typeof analysis !== 'object') return '';
+  const isMidi = analysis.sourceType === 'midi' || Array.isArray(analysis.tracks);
+  const fileName = fileNameOverride || analysis.sourceFile || '';
+  const dur = fmtMmSs(analysis.durationSeconds || 0);
+  const bpm = analysis.estimatedBpm || '—';
+  const ks = analysis.keySignature?.name || 'C major';
+  const bars = analysis.totalMeasures || (analysis.measures || []).length || 0;
+  const parts = [
+    `文件：${fileName}`,
+    `时长：${dur}（约 ${bars} 小节）`,
+    `估计速度：${bpm} BPM`,
+    `估计调性：${ks}`
+  ];
+  if (analysis.pitchRange?.lowest && analysis.pitchRange?.highest) {
+    parts.push(`检出音域：${analysis.pitchRange.lowest} ~ ${analysis.pitchRange.highest}`);
+  }
+  if (Array.isArray(analysis.topChords) && analysis.topChords.length > 0) {
+    parts.push(`主要和弦：${analysis.topChords.slice(0, 6).join('、')}`);
+  }
+  if (analysis.timbreProfile?.textureHint) {
+    parts.push(`声学特征：${analysis.timbreProfile.textureHint}`);
+  }
+  if (isMidi && Array.isArray(analysis.tracks) && analysis.tracks.length > 0) {
+    parts.push(`MIDI 音轨：${analysis.tracks.map((t) => `${t.name}(${t.noteCount}音)`).join('、')}`);
+  }
+  if (Array.isArray(analysis.suggestedSections) && analysis.suggestedSections.length > 0) {
+    parts.push(
+      `段落参考：${analysis.suggestedSections.map((s) => `${s.name}(m.${s.startMeasure}-${s.endMeasure})`).join(' → ')}`
+    );
+  }
+  return parts.join('\n');
 }

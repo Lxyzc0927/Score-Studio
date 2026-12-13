@@ -23,7 +23,8 @@ import {
   analyzeAudioFile,
   analyzeMidiFile,
   buildBaselineScoreSpecFromAnalysis,
-  detectInputKind
+  detectInputKind,
+  formatAnalysisReportForPrompt
 } from './audio-analyzer.mjs';
 import { musicXmlToMidiBuffer } from './midi-converter.mjs';
 import {
@@ -352,6 +353,8 @@ export class TranscribeManager {
     const jobDir = path.join(this.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
 
+    const cleanChatSessionId = String(chatSessionId || '').trim();
+
     let inputFilePath = null;
     let inputFileName = null;
     if (uploadedFile && uploadedFile.buffer?.length > 0) {
@@ -359,9 +362,20 @@ export class TranscribeManager {
       inputFileName = path.basename(uploadedFile.filename || `input${ext}`);
       inputFilePath = path.join(jobDir, `input${ext}`);
       fs.writeFileSync(inputFilePath, uploadedFile.buffer);
+    } else if (cleanChatSessionId && this.chatManager?.getSessionAttachmentPaths) {
+      // 无缝复用对话阶段已上传并完成声学解析的音频/MIDI 附件，避免重复上传与重复解码
+      const att = this.chatManager.getSessionAttachmentPaths(cleanChatSessionId);
+      if (att && att.savedPath && fs.existsSync(att.savedPath)) {
+        const ext = path.extname(att.savedPath) || path.extname(att.filename) || '.wav';
+        inputFileName = att.filename;
+        inputFilePath = path.join(jobDir, `input${ext}`);
+        fs.copyFileSync(att.savedPath, inputFilePath);
+        if (att.analysisPath && fs.existsSync(att.analysisPath)) {
+          fs.copyFileSync(att.analysisPath, path.join(jobDir, 'analysis.json'));
+        }
+      }
     }
 
-    const cleanChatSessionId = String(chatSessionId || '').trim();
     const resolvedChatBrief =
       String(chatBrief || '').trim() ||
       (cleanChatSessionId && this.chatManager
@@ -637,7 +651,7 @@ export class TranscribeManager {
             analysisData = await analyzeAudioFile(job.inputFilePath, analysisPath, {
               rootDir: this.rootDir,
               signal: controller.signal,
-              maxMeasures: job.request.measuresHint || 64
+              maxMeasures: job.request.measuresHint || 160
             });
           } else {
             analysisData = analyzeMidiFile(job.inputFilePath, analysisPath);
@@ -874,13 +888,12 @@ export class TranscribeManager {
     }
 
     if (analysisData) {
-      // 压缩传入模型的小节分析（最多保留前 48 小节的逐小节特征，防止超上下文）
-      const compactAnalysis = {
-        ...analysisData,
-        measures: (analysisData.measures || []).slice(0, 48)
-      };
+      const readableReport = formatAnalysisReportForPrompt(analysisData, {
+        maxMeasures: 120,
+        fileNameOverride: job.inputFileName || ''
+      });
       parts.push(
-        `\n【本地声学/MIDI 分析数据（请严格参考其中的速度 BPM、调性、和弦与高低音轮廓进行扒谱）】\n\`\`\`json\n${JSON.stringify(compactAnalysis, null, 2)}\n\`\`\``
+        `\n${readableReport}\n（请严格参考上述真实速度 BPM、调性、和弦走向与高低音轮廓进行扒谱编配）`
       );
     }
 

@@ -22,6 +22,8 @@
 | `POST /api/ai/chat` | 创建新的 272K（默认 `272000` tokens）对话会话，可选绑定当前曲目上下文 `scoreContext` |
 | `GET /api/ai/chat/:sessionId` | 获取指定会话的完整历史消息、压缩摘要与实时 `contextStats` |
 | `POST /api/ai/chat/:sessionId/messages` | 发送对话消息并以 SSE 流式返回推理与正文（支持 `/compact` 命令与超阈值自动压缩；若回复含完整乐谱则自动编译入库） |
+| `POST /api/ai/chat/:sessionId/attachment` | 上传音视频或 MIDI 附件并立即执行本地 FFmpeg/DSP 声学（或 MIDI）解析，将真实速度、调性、和弦与逐小节音高轮廓注入 272K 对话上下文，并供「开始扒谱」无缝复用 |
+| `DELETE /api/ai/chat/:sessionId/attachment` | 移除当前对话会话已附加的音频/MIDI 附件 |
 | `POST /api/ai/chat/:sessionId/compact` | 手动将早期对话折叠提炼为结构化音乐共识摘要，释放活跃上下文空间 |
 | `POST /api/ai/chat/:sessionId/stop` | 立即中止当前正在流式生成的对话或压缩任务 |
 | `DELETE /api/ai/chat/:sessionId` | 删除并清空指定对话会话 |
@@ -30,11 +32,12 @@
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /api/scores` | 列出所有预置示范曲 + 已导入曲目 + 历史 AI 扒谱成品 |
+| `GET /api/scores` | 列出当前可见的预置示范曲 + 已导入曲目 + 历史 AI 扒谱成品，并返回可恢复的隐藏预置曲列表 |
 | `GET /api/scores/:id` | 返回指定曲目完整 `meta.json`，含 `fullScoreUrl`、`midiUrl` 及每个乐器的独立 `parts[].scoreUrl` |
 | `GET /api/scores/:id/files/*` | 获取总谱 `full_score.musicxml`、单乐器独立分解谱 `parts/<slug>.musicxml`、回放 `playback.mid` |
 | `POST /api/scores/upload` | 导入 `.musicxml` / `.xml` / `.mxl` / `.mid` / `.midi`（支持 `multipart/form-data` 或 JSON `content`/`base64`），自动解压 `.mxl`、自动转换 `.mid` 为大谱表 MusicXML、自动拆分各乐器独立分谱并合成 `playback.mid` |
-| `DELETE /api/scores/:id` | 删除用户上传或 AI 扒谱曲目（内置预置曲受保护不可删除） |
+| `DELETE /api/scores/:id` | 删除指定曲目（用户导入与 AI 扒谱曲目从磁盘永久移除；内置预置示范曲从曲库隐藏并可随时恢复） |
+| `POST /api/scores/restore-presets` | 恢复已从曲库移除的内置预置示范曲（支持传入 `id` / `ids` 或留空恢复全部） |
 
 ## 3. OpenAI 兼容 AI 多乐器扒谱流水线
 

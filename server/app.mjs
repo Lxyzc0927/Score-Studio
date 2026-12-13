@@ -274,6 +274,39 @@ export function createApp({ rootDir }) {
       return sendJson(res, 200, result);
     }
 
+    const chatAttachmentMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/attachment$/);
+    if (chatAttachmentMatch) {
+      const sessionId = decodeURIComponent(chatAttachmentMatch[1]);
+      if (method === 'POST') {
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        let filename = '';
+        let buffer = null;
+        if (contentType.includes('multipart/form-data')) {
+          const parsed = await parseMultipartRequest(req, 100 * 1024 * 1024);
+          const file = parsed.files[0];
+          if (!file) {
+            return sendJson(res, 400, { error: '请附带音频或 MIDI 文件（file）' });
+          }
+          filename = file.filename;
+          buffer = file.buffer;
+        } else {
+          const body = await readJsonBody(req, 30 * 1024 * 1024);
+          filename = body.filename || 'audio.mp3';
+          if (typeof body.base64 === 'string') {
+            buffer = Buffer.from(body.base64, 'base64');
+          } else {
+            return sendJson(res, 400, { error: '请提供 multipart 文件或 JSON base64 字段' });
+          }
+        }
+        const result = await chatManager.attachMedia(sessionId, { filename, buffer });
+        return sendJson(res, 200, result);
+      }
+      if (method === 'DELETE') {
+        const result = chatManager.removeAttachment(sessionId);
+        return sendJson(res, 200, result);
+      }
+    }
+
     const chatStopMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/stop$/);
     if (method === 'POST' && chatStopMatch) {
       const sessionId = decodeURIComponent(chatStopMatch[1]);
@@ -304,7 +337,20 @@ export function createApp({ rootDir }) {
     // ------------------------------------------------------------------
     if (method === 'GET' && pathname === '/api/scores') {
       const scores = libraryStore.listScores();
-      return sendJson(res, 200, { count: scores.length, scores });
+      const hiddenPresets = libraryStore.listHiddenPresets();
+      return sendJson(res, 200, {
+        count: scores.length,
+        scores,
+        hiddenPresetsCount: hiddenPresets.length,
+        hiddenPresets
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/scores/restore-presets') {
+      const body = await readJsonBody(req);
+      const target = body.ids || body.id || null;
+      const restored = libraryStore.restorePresets(target);
+      return sendJson(res, 200, restored);
     }
 
     if (method === 'POST' && pathname === '/api/scores/upload') {

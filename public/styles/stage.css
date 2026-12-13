@@ -198,6 +198,39 @@
   z-index: 3;
 }
 
+.score-empty {
+  position: absolute;
+  left: 18px;
+  top: 0;
+  width: var(--content-w);
+  height: 100%;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+.score-empty__title {
+  font-family: var(--font-serif-sc);
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  color: #4f4143;
+}
+.score-empty__desc {
+  font-family: var(--font-sans-sc);
+  font-size: 13px;
+  color: #8f7e7b;
+  letter-spacing: 0.03em;
+}
+.score-empty__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
 .measure-tint {
   position: absolute;
   left: 0;

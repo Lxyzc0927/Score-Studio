@@ -32,13 +32,17 @@ async function boot() {
   let currentBundle = await loadScoreBundle(DEMO_ID, null);
   audio.configureParts(currentBundle.meta.parts || []);
 
-  await view.load(
-    currentBundle.systems,
-    (done, total) => {
-      if (done === total) console.info(`[Astra] engraved ${total} systems`);
-    },
-    { isMultiPart: currentBundle.isMultiPartView }
-  );
+  if (currentBundle.empty) {
+    view.clear();
+  } else {
+    await view.load(
+      currentBundle.systems,
+      (done, total) => {
+        if (done === total) console.info(`[Astra] engraved ${total} systems`);
+      },
+      { isMultiPart: currentBundle.isMultiPartView }
+    );
+  }
 
   const transport = new Transport({
     timing: currentBundle.timing,
@@ -57,7 +61,11 @@ async function boot() {
     currentBundle = bundle;
 
     audio.configureParts(bundle.meta.parts || []);
-    await view.load(bundle.systems, null, { isMultiPart: bundle.isMultiPartView });
+    if (bundle.empty) {
+      view.clear();
+    } else {
+      await view.load(bundle.systems, null, { isMultiPart: bundle.isMultiPartView });
+    }
     transport.loadTiming(bundle.timing);
     transport.setViewedPartId(bundle.activePartId || null);
 

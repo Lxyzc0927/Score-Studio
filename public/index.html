@@ -37,6 +37,14 @@
           <div class="score__sheet" id="scoreSheet">
             <div id="osmd"></div>
           </div>
+          <div class="score-empty" id="scoreEmpty" style="display:none">
+            <p class="score-empty__title">曲库当前为空</p>
+            <p class="score-empty__desc">拖拽 .musicxml / .mxl / .mid 到此处，或导入 / 恢复预置示范曲</p>
+            <div class="score-empty__actions">
+              <button class="btn btn--sm" id="btnStageImport">导入本地乐谱</button>
+              <button class="btn btn--sm btn--primary" id="btnStageRestore" style="display:none">恢复预置示范曲</button>
+            </div>
+          </div>
           <div class="score__overlay">
             <div class="measure-tint" id="measureTint"></div>
             <div class="cursor" id="cursor">
@@ -198,6 +206,7 @@
           <div class="upload-row">
             <input type="file" id="scoreFileInput" class="file-input-hidden" accept=".musicxml,.xml,.mxl,.mid,.midi">
             <button class="btn" id="btnUploadScore">导入 MusicXML / MXL / MIDI</button>
+            <button class="btn" id="btnRestorePresets" style="display:none">恢复预置曲目</button>
           </div>
           <p class="drawer__hint" id="uploadHint">也支持直接将 .musicxml / .mxl / .mid 文件拖拽到主画布任意位置。</p>
         </div>
@@ -329,9 +338,20 @@
             </div>
 
             <div class="chat-composer">
+              <div class="chat-audio-chip" id="chatAudioChip" style="display:none">
+                <span class="chat-audio-chip__dot" id="chatAudioDot"></span>
+                <span class="chat-audio-chip__text" id="chatAudioText"></span>
+                <button class="chat-audio-chip__remove" id="btnRemoveChatAudio" type="button" title="移除当前音频附件" aria-label="移除当前音频附件">✕</button>
+              </div>
               <textarea id="aiChatInput" rows="2" placeholder="输入需求或与模型讨论细节（Enter 发送，Shift+Enter 换行，/compact 压缩）…"></textarea>
               <div class="chat-composer__bar">
-                <span class="chat-composer__hint" id="chatComposerHint">对话共识将自动传入扒谱</span>
+                <div class="chat-composer__left">
+                  <button class="btn btn--xs chat-attach-btn" id="btnChatAttachAudio" type="button" title="上传音频或 MIDI，自动执行声学解析供模型直接读取内容">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.6 4.7 6.3 10a1.7 1.7 0 1 0 2.4 2.4l5.4-5.4a3.1 3.1 0 0 0-4.4-4.4L4.2 8.1a4.5 4.5 0 0 0 6.4 6.4l4.2-4.2"/></svg>
+                    <span>传音频</span>
+                  </button>
+                  <span class="chat-composer__hint" id="chatComposerHint">对话共识将自动传入扒谱</span>
+                </div>
                 <div class="chat-composer__btns">
                   <button class="btn btn--sm" id="aiSteerBtn" style="display:none" title="将输入框内容作为纠偏指令修订当前扒谱成品">纠偏重出</button>
                   <button class="btn btn--sm btn--primary" id="aiChatSend">发送</button>

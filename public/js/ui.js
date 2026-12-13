@@ -1,15 +1,18 @@
 import {
   compactChatSession,
   createChatSession,
+  deleteScore,
   downloadSoundFont,
   getAiConfig,
   getChatSession,
   getHealth,
   getInstruments,
+  getScoreLibrary,
   getSoundFonts,
   interruptTranscribe,
   listAiModels,
-  listScores,
+  removeChatAttachment,
+  restorePresetScores,
   startTranscribe,
   steerTranscribe,
   stopChatSession,
@@ -17,6 +20,7 @@ import {
   subscribeTranscribe,
   testAiConnection,
   updateAiConfig,
+  uploadChatAttachment,
   uploadScoreFile,
 } from "./api.js";
 import { GM_INSTRUMENT_GROUPS } from "./gm-instruments.js";
@@ -91,6 +95,9 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   let currentPartSlug = null;
   let gmCatalog = [];
   let tickEls = [];
+  let currentLibrary = { scores: [], hiddenPresetsCount: 0, hiddenPresets: [] };
+  let pendingDeleteId = null;
+  let deletingScoreId = null;
 
   const statusEl = $("status");
   const iconPlay = $("iconPlay");
@@ -105,11 +112,15 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     currentMeta = scoreMeta;
     currentPartSlug = activePartSlug;
 
-    const totalBars = scoreMeta.totalMeasures || scoreMeta.measureCount || transport.starts.length;
-    const cn = sanitizeOriginSubtitle(scoreMeta.subtitleCn);
-    const en = sanitizeOriginSubtitle(scoreMeta.subtitleEn);
+    const isEmpty = Boolean(scoreMeta?.isEmpty);
+    const emptyBanner = $("scoreEmpty");
+    if (emptyBanner) emptyBanner.style.display = isEmpty ? "flex" : "none";
 
-    $("scoreTitle").textContent = scoreMeta.title || "Untitled Score";
+    const totalBars = isEmpty ? 0 : scoreMeta.totalMeasures || scoreMeta.measureCount || transport.starts.length;
+    const cn = isEmpty ? "" : sanitizeOriginSubtitle(scoreMeta.subtitleCn);
+    const en = isEmpty ? "" : sanitizeOriginSubtitle(scoreMeta.subtitleEn);
+
+    $("scoreTitle").textContent = isEmpty ? "暂无曲目" : scoreMeta.title || "Untitled Score";
     const subRow = $("subtitleRow");
     if (subRow) subRow.style.display = cn || en ? "" : "none";
     $("scoreSubtitleCn").textContent = cn;
@@ -119,8 +130,8 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const subRule = $("subtitleRule");
     if (subRule) subRule.style.display = cn && en ? "" : "none";
 
-    const composer = sanitizeCreditName(scoreMeta.composer);
-    const arranger = sanitizeCreditName(scoreMeta.arranger);
+    const composer = isEmpty ? "" : sanitizeCreditName(scoreMeta.composer);
+    const arranger = isEmpty ? "" : sanitizeCreditName(scoreMeta.arranger);
     const hasComposer = Boolean(composer);
     const hasArranger = Boolean(arranger);
     const creditRows = (hasComposer ? 1 : 0) + (hasArranger ? 1 : 0);
@@ -150,11 +161,20 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const creditRule = $("creditRule");
     if (creditRule) creditRule.style.display = creditRows > 0 ? "" : "none";
     $("measureTotal").textContent = String(totalBars);
-    $("timeTotal").textContent = fmtTime(transport.total);
+    $("timeTotal").textContent = isEmpty ? "0:00" : fmtTime(transport.total);
 
-    $("mixKey").textContent = fmtKeySignature(scoreMeta.keySignature);
-    $("mixTime").textContent = fmtTimeSignature(scoreMeta.timeSignature);
+    $("mixKey").textContent = isEmpty ? "—" : fmtKeySignature(scoreMeta.keySignature);
+    $("mixTime").textContent = isEmpty ? "—" : fmtTimeSignature(scoreMeta.timeSignature);
     $("mixBars").textContent = `${totalBars} 小节`;
+
+    if (isEmpty && currentLibrary.hiddenPresetsCount === 0) {
+      getScoreLibrary().then((lib) => {
+        currentLibrary = lib;
+        syncRestoreButtons();
+      });
+    } else {
+      syncRestoreButtons();
+    }
 
     // 重建进度条段落刻度线（支持悬停提示段落名、点击跳转段落）
     const tickWrap = $("ticks");
@@ -189,6 +209,12 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     if (!wrap) return;
 
     wrap.innerHTML = "";
+    if (currentMeta?.isEmpty) {
+      soloWrap.style.display = "none";
+      soloToggle.checked = false;
+      audio.setSoloViewedPart(null);
+      return;
+    }
     const parts = currentMeta.parts || [];
 
     const makePill = (label, slug) => {
@@ -226,6 +252,10 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const list = $("mixerList");
     if (!list) return;
     list.innerHTML = "";
+    if (currentMeta?.isEmpty) {
+      list.innerHTML = '<p class="drawer__hint">当前未加载曲目。</p>';
+      return;
+    }
 
     const parts = currentMeta.parts || [];
     // 单乐器钢琴：展示右手 / 左手独立混音、静音与独奏
@@ -520,17 +550,19 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
   function updateChrome(snap) {
     if (snap.playing) manualLivePedal = false;
+    const isEmpty = Boolean(currentMeta?.isEmpty);
     statusEl.classList.toggle("is-pedal", snap.playing ? Boolean(snap.pedal) : Boolean(snap.pedal || manualLivePedal));
-    $("sectionName").textContent = snap.section || "前奏";
-    $("measureNow").textContent = String(snap.measureNo).padStart(2, "0");
-    $("timeNow").textContent = fmtTime(snap.t);
-    $("trackFill").style.width = `${(snap.progress * 100).toFixed(3)}%`;
-    $("knob").style.left = `${(snap.progress * 100).toFixed(3)}%`;
+    $("sectionName").textContent = isEmpty ? "—" : snap.section || "前奏";
+    $("measureNow").textContent = isEmpty ? "00" : String(snap.measureNo).padStart(2, "0");
+    $("timeNow").textContent = isEmpty ? "0:00" : fmtTime(snap.t);
+    const pctStr = isEmpty ? "0%" : `${(snap.progress * 100).toFixed(3)}%`;
+    $("trackFill").style.width = pctStr;
+    $("knob").style.left = pctStr;
     $("rateLabel").textContent = `${snap.rate.toFixed(2)}×`;
     setPlayIcon(snap.playing);
     syncVolumeUI();
     document.querySelector('[data-act="loop"]').classList.toggle("is-active", snap.loop);
-    for (const tick of tickEls) tick.el.classList.toggle("is-passed", snap.t >= tick.t);
+    for (const tick of tickEls) tick.el.classList.toggle("is-passed", !isEmpty && snap.t >= tick.t);
   }
 
   // ---------- 沉浸式悬浮控件自动显隐 ----------
@@ -640,6 +672,11 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         toggleDrawer("ai");
         break;
       case "Escape":
+        if (pendingDeleteId) {
+          pendingDeleteId = null;
+          renderScoreList(currentLibrary);
+          break;
+        }
         closeDrawers();
         break;
       default:
@@ -686,6 +723,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   }
 
   function closeDrawers() {
+    pendingDeleteId = null;
     for (const el of Object.values(drawers)) {
       el.classList.remove("is-open");
       el.setAttribute("aria-hidden", "true");
@@ -707,9 +745,9 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
   // ---------- 分谱、音库与曲库抽屉 ----------
   async function hydrateMix() {
-    const [sfData, scores, instruments] = await Promise.all([
+    const [sfData, library, instruments] = await Promise.all([
       getSoundFonts(),
-      listScores(),
+      getScoreLibrary(),
       gmCatalog.length ? Promise.resolve(gmCatalog) : getInstruments(),
     ]);
     if (instruments.length) {
@@ -718,7 +756,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     }
     renderMixerRows();
     renderSoundFontPanel(sfData);
-    renderScoreList(scores);
+    renderScoreList(library);
   }
 
   function renderSoundFontPanel(data) {
@@ -800,41 +838,214 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       : "音色库将在首次播放交互后自动激活（当前由内置合成器兜底）。";
   });
 
-  function renderScoreList(scores) {
+  const ICON_TRASH =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4.2h10.8M5.8 4.2V2.8c0-.4.3-.8.8-.8h2.8c.5 0 .8.4.8.8v1.4M4.1 4.2l.6 8.8c0 .6.5 1 1.1 1h4.4c.6 0 1.1-.4 1.1-1l.6-8.8M6.7 7v4.4M9.3 7v4.4"/></svg>';
+
+  function syncRestoreButtons() {
+    const count = Number(currentLibrary.hiddenPresetsCount || 0);
+    const btnDrawer = $("btnRestorePresets");
+    const btnStage = $("btnStageRestore");
+    if (btnDrawer) {
+      btnDrawer.style.display = count > 0 ? "" : "none";
+      btnDrawer.textContent = count > 1 ? `恢复预置曲目 (${count})` : "恢复预置曲目";
+    }
+    if (btnStage) {
+      btnStage.style.display = count > 0 ? "" : "none";
+      btnStage.textContent = count > 1 ? `恢复预置示范曲 (${count})` : "恢复预置示范曲";
+    }
+  }
+
+  async function handleDeleteScore(sc, index) {
+    if (deletingScoreId) return;
+    const hint = $("uploadHint");
+    deletingScoreId = sc.id;
+    renderScoreList(currentLibrary);
+    try {
+      const res = await deleteScore(sc.id);
+      const fresh = await getScoreLibrary();
+      pendingDeleteId = null;
+      deletingScoreId = null;
+
+      if (sc.id === currentMeta.id) {
+        const nextScore = fresh.scores[Math.min(index, fresh.scores.length - 1)] || null;
+        await onLoadScore(nextScore ? nextScore.id : null, null);
+      }
+
+      renderScoreList(fresh);
+      if (hint) {
+        hint.textContent = res.isPreset
+          ? `已从曲库移除预置曲「${sc.title || sc.id}」，可随时点击「恢复预置曲目」找回。`
+          : `已永久删除「${sc.title || sc.id}」。`;
+      }
+    } catch (err) {
+      deletingScoreId = null;
+      renderScoreList(currentLibrary);
+      if (hint) hint.textContent = `删除失败：${err.message}`;
+    }
+  }
+
+  async function handleRestorePresets() {
+    const hint = $("uploadHint");
+    const btnDrawer = $("btnRestorePresets");
+    const btnStage = $("btnStageRestore");
+    if (btnDrawer) btnDrawer.disabled = true;
+    if (btnStage) btnStage.disabled = true;
+    try {
+      const res = await restorePresetScores();
+      const fresh = await getScoreLibrary();
+      pendingDeleteId = null;
+      const wasEmpty = Boolean(currentMeta?.isEmpty);
+      renderScoreList(fresh);
+      if (wasEmpty && fresh.scores.length > 0) {
+        await onLoadScore(fresh.scores[0].id, null);
+        renderScoreList(fresh);
+      }
+      if (hint) {
+        const n = (res.restoredIds || []).length;
+        hint.textContent = n > 0 ? `已恢复 ${n} 首预置示范曲。` : "预置示范曲已在曲库中。";
+      }
+    } catch (err) {
+      if (hint) hint.textContent = `恢复失败：${err.message}`;
+    } finally {
+      if (btnDrawer) btnDrawer.disabled = false;
+      if (btnStage) btnStage.disabled = false;
+    }
+  }
+
+  function renderScoreList(libraryOrScores) {
     const list = $("scoreList");
     if (!list) return;
+    if (Array.isArray(libraryOrScores)) {
+      currentLibrary = { ...currentLibrary, scores: libraryOrScores };
+    } else if (libraryOrScores && Array.isArray(libraryOrScores.scores)) {
+      currentLibrary = libraryOrScores;
+    }
+    const scores = currentLibrary.scores || [];
+    syncRestoreButtons();
     list.innerHTML = "";
-    for (const sc of scores) {
-      const btn = document.createElement("button");
-      btn.className = "score-row" + (sc.id === currentMeta.id ? " is-active" : "");
+
+    if (scores.length === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "score-list__empty";
+      emptyEl.textContent = "曲库暂无曲目，可导入本地乐谱或恢复预置示范曲。";
+      list.appendChild(emptyEl);
+      return;
+    }
+
+    scores.forEach((sc, idx) => {
+      const isActive = sc.id === currentMeta.id;
+      const isConfirming = pendingDeleteId === sc.id;
+      const isDeleting = deletingScoreId === sc.id;
+
+      const row = document.createElement("div");
+      row.className =
+        "score-row" +
+        (isActive ? " is-active" : "") +
+        (isConfirming || isDeleting ? " is-confirming" : "");
+      row.dataset.scoreId = sc.id;
+
+      const mainBtn = document.createElement("button");
+      mainBtn.type = "button";
+      mainBtn.className = "score-row__main";
+      mainBtn.disabled = isDeleting;
+
+      const art = document.createElement("div");
+      art.className = "score-row__art";
+
+      const metaBox = document.createElement("div");
+      metaBox.className = "score-row__meta";
+
+      const titleP = document.createElement("p");
+      titleP.className = "score-row__title";
+      titleP.textContent = sc.title || sc.id;
+
       const partsDesc = (sc.parts || []).length > 1 ? `${sc.parts.length} 乐器分谱` : "钢琴独奏";
       const bars = sc.totalMeasures || sc.measureCount || "—";
       const origin = sanitizeOriginSubtitle(sc.subtitleCn) || sanitizeOriginSubtitle(sc.subtitleEn);
       const subParts = [origin, `${bars} 小节`, partsDesc].filter(Boolean);
-      btn.innerHTML = `
-        <div class="score-row__art"></div>
-        <div class="score-row__meta">
-          <p class="score-row__title">${sc.title || sc.id}</p>
-          <p class="score-row__sub">${subParts.join(" · ")}</p>
-        </div>
-      `;
-      btn.addEventListener("click", async () => {
+
+      const subP = document.createElement("p");
+      subP.className = "score-row__sub";
+      subP.textContent = subParts.join(" · ");
+
+      metaBox.appendChild(titleP);
+      metaBox.appendChild(subP);
+      mainBtn.appendChild(art);
+      mainBtn.appendChild(metaBox);
+
+      mainBtn.addEventListener("click", async () => {
+        if (pendingDeleteId) {
+          pendingDeleteId = null;
+          renderScoreList(currentLibrary);
+          return;
+        }
         if (sc.id === currentMeta.id && !currentPartSlug) return;
-        btn.disabled = true;
+        mainBtn.disabled = true;
         try {
           await onLoadScore(sc.id, null);
-          renderScoreList(scores);
+          renderScoreList(currentLibrary);
         } finally {
-          btn.disabled = false;
+          mainBtn.disabled = false;
         }
       });
-      list.appendChild(btn);
-    }
+
+      const actions = document.createElement("div");
+      actions.className = "score-row__actions";
+
+      if (isConfirming || isDeleting) {
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "score-row__confirm";
+        confirmBtn.dataset.confirmDelete = sc.id;
+        confirmBtn.disabled = isDeleting;
+        confirmBtn.textContent = isDeleting ? "删除中…" : "确认删除";
+        confirmBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          handleDeleteScore(sc, idx);
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "score-row__cancel";
+        cancelBtn.dataset.cancelDelete = sc.id;
+        cancelBtn.disabled = isDeleting;
+        cancelBtn.textContent = "取消";
+        cancelBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          pendingDeleteId = null;
+          renderScoreList(currentLibrary);
+        });
+
+        actions.appendChild(confirmBtn);
+        actions.appendChild(cancelBtn);
+      } else {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "score-row__del";
+        delBtn.dataset.deleteScore = sc.id;
+        delBtn.title = sc.isPreset ? "从曲库移除（可恢复）" : "删除曲目";
+        delBtn.setAttribute("aria-label", `删除曲目 ${sc.title || sc.id}`);
+        delBtn.innerHTML = ICON_TRASH;
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          pendingDeleteId = sc.id;
+          renderScoreList(currentLibrary);
+        });
+        actions.appendChild(delBtn);
+      }
+
+      row.appendChild(mainBtn);
+      row.appendChild(actions);
+      list.appendChild(row);
+    });
   }
 
-  // 上传本地 .musicxml / .mxl / .mid
+  // 上传本地 .musicxml / .mxl / .mid 与恢复预置曲目
   const fileInput = $("scoreFileInput");
   $("btnUploadScore").addEventListener("click", () => fileInput.click());
+  $("btnStageImport")?.addEventListener("click", () => fileInput.click());
+  $("btnRestorePresets")?.addEventListener("click", handleRestorePresets);
+  $("btnStageRestore")?.addEventListener("click", handleRestorePresets);
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
     fileInput.value = "";
@@ -850,8 +1061,8 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       const score = res.score;
       hint.textContent = `已导入「${score.title}」（${score.totalMeasures} 小节，${score.parts.length} 声部）`;
       await onLoadScore(score.id, null);
-      const scores = await listScores();
-      renderScoreList(scores);
+      const library = await getScoreLibrary();
+      renderScoreList(library);
     } catch (err) {
       hint.textContent = `导入失败：${err.message}`;
     }
@@ -879,16 +1090,16 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
     e.preventDefault();
-    if (/\.(musicxml|xml|mxl|mid|midi)$/i.test(file.name)) {
+    if (/\.(musicxml|xml|mxl)$/i.test(file.name) || (/\.(mid|midi)$/i.test(file.name) && openName !== "ai")) {
       openDrawer("mix");
       await handleUploadFile(file);
-    } else if (/\.(mp3|wav|flac|m4a|ogg|mp4|webm)$/i.test(file.name)) {
+    } else if (/\.(mp3|wav|flac|m4a|ogg|mp4|webm|mid|midi)$/i.test(file.name)) {
       openDrawer("ai");
       const dt = new DataTransfer();
       dt.items.add(file);
       $("aiAudioFile").files = dt.files;
       updateAiParamsSummary();
-      appendNoticeCard(`已附加音频「${file.name}」：可以先在对话框中确认编配细节，或直接点击「开始扒谱」。`);
+      await attachAudioToCurrentChat(file);
     }
   });
 
@@ -909,6 +1120,10 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   const chatComposerHint = $("chatComposerHint");
   const btnCompactCtx = $("btnCompactCtx");
   const btnNewChat = $("btnNewChat");
+  const btnChatAttachAudio = $("btnChatAttachAudio");
+  const chatAudioChip = $("chatAudioChip");
+  const chatAudioText = $("chatAudioText");
+  const btnRemoveChatAudio = $("btnRemoveChatAudio");
 
   let activeJobId = null;
   let lastFinishedJobId = null;
@@ -923,6 +1138,8 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   let chatCompacting = false;
   let chatAbortCtrl = null;
   let defaultContextWindow = 272000;
+  let audioUploadingPromise = null;
+  let lastUploadedFileSig = "";
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -1077,7 +1294,82 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     parentEl.appendChild(card);
   }
 
-  function appendNoticeCard(text, { kind = "info", summary = "" } = {}) {
+  function fileSignature(file) {
+    return file ? `${file.name}:${file.size}:${file.lastModified}` : "";
+  }
+
+  function renderChatAudioChip(state = null) {
+    if (!chatAudioChip || !chatAudioText) return;
+    if (!state) {
+      chatAudioChip.style.display = "none";
+      chatAudioChip.className = "chat-audio-chip";
+      chatAudioText.textContent = "";
+      return;
+    }
+    chatAudioChip.style.display = "flex";
+    chatAudioChip.className = `chat-audio-chip${state.status === "loading" ? " is-loading" : state.status === "ready" ? " is-ready" : state.status === "error" ? " is-err" : ""}`;
+    if (btnRemoveChatAudio) btnRemoveChatAudio.style.display = state.status === "loading" ? "none" : "";
+
+    if (state.status === "loading") {
+      chatAudioText.textContent = `正在解析「${state.filename}」（FFmpeg 声学提取）…`;
+    } else if (state.status === "ready" && state.attachedAudio) {
+      const a = state.attachedAudio;
+      const dur = fmtTime(a.durationSeconds || 0);
+      const bpm = a.estimatedBpm ? `${a.estimatedBpm} BPM` : "";
+      const key = a.keySignature?.name || "";
+      const bars = a.totalMeasures ? `${a.totalMeasures} 小节` : "";
+      const metaStr = [dur, bpm, key, bars].filter(Boolean).join(" · ");
+      chatAudioText.textContent = `${a.filename}${metaStr ? ` · ${metaStr}` : ""}`;
+      chatAudioChip.title = a.humanSummary || a.filename;
+    } else if (state.status === "error") {
+      chatAudioText.textContent = state.message || "音频解析失败";
+    }
+  }
+
+  async function attachAudioToCurrentChat(file) {
+    if (!file) return null;
+    const sig = fileSignature(file);
+    const run = (async () => {
+      const sess = await ensureChatSession(false);
+      if (!sess) return null;
+      renderChatAudioChip({ status: "loading", filename: file.name });
+      if (btnChatAttachAudio) btnChatAttachAudio.disabled = true;
+      try {
+        const res = await uploadChatAttachment(sess.sessionId, file);
+        lastUploadedFileSig = sig;
+        if (chatSession) {
+          chatSession.attachedAudio = res.attachedAudio || null;
+          if (res.contextStats) chatSession.contextStats = res.contextStats;
+        }
+        renderChatAudioChip({ status: "ready", attachedAudio: res.attachedAudio });
+        if (res.contextStats) updateContextMeter(res.contextStats);
+        if (res.notice) {
+          appendNoticeCard(res.notice.content, {
+            kind: "done",
+            summary: res.notice.summary || "",
+            summaryLabel: res.notice.summaryLabel || "查看已提取的声学与乐理特征",
+          });
+        }
+        updateAiParamsSummary();
+        return res;
+      } catch (err) {
+        renderChatAudioChip({ status: "error", message: `解析失败：${err.message}` });
+        appendNoticeCard(`音频解析失败：${err.message}`, { kind: "err" });
+        return null;
+      } finally {
+        if (btnChatAttachAudio) btnChatAttachAudio.disabled = false;
+      }
+    })();
+
+    audioUploadingPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (audioUploadingPromise === run) audioUploadingPromise = null;
+    }
+  }
+
+  function appendNoticeCard(text, { kind = "info", summary = "", summaryLabel = "查看压缩保留的音乐共识摘要" } = {}) {
     if (!chatList) return null;
     clearChatEmptyState();
     const el = document.createElement("div");
@@ -1088,7 +1380,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     if (summary) {
       const det = document.createElement("details");
       const sum = document.createElement("summary");
-      sum.textContent = "查看压缩保留的音乐共识摘要";
+      sum.textContent = summaryLabel;
       const body = document.createElement("div");
       body.className = "chat-notice__summary";
       body.textContent = summary;
@@ -1107,6 +1399,9 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       return appendNoticeCard(msg.content || "系统通知", {
         kind: msg.kind === "compaction" ? "info" : "done",
         summary: msg.summary || "",
+        summaryLabel:
+          msg.summaryLabel ||
+          (msg.kind === "audio_attachment" ? "查看已提取的声学与乐理特征" : "查看压缩保留的音乐共识摘要"),
       });
     }
     clearChatEmptyState();
@@ -1174,6 +1469,12 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       chatList.innerHTML = "";
       for (const m of msgs) renderMessageNode(m);
     }
+    if (session?.attachedAudio) {
+      renderChatAudioChip({ status: "ready", attachedAudio: session.attachedAudio });
+    } else {
+      renderChatAudioChip(null);
+    }
+    updateAiParamsSummary();
     updateContextMeter(session?.contextStats);
   }
 
@@ -1251,6 +1552,17 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
     const sess = await ensureChatSession(false);
     if (!sess) return;
+
+    // 若用户刚选了音频尚未完成上传解析，先等待声学提取完成，确保模型一定能读到真实音频内容
+    if (audioUploadingPromise) {
+      await audioUploadingPromise;
+    } else {
+      const pendingFile = $("aiAudioFile")?.files?.[0] || null;
+      if (pendingFile && fileSignature(pendingFile) !== lastUploadedFileSig) {
+        await attachAudioToCurrentChat(pendingFile);
+      }
+    }
+
     chatInput.value = "";
     autoResizeChatInput();
 
@@ -1415,10 +1727,12 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const sum = $("aiParamsSummary");
     if (!sum) return;
     const f = $("aiAudioFile")?.files?.[0];
+    const parsedAudioName = chatSession?.attachedAudio?.filename || "";
     const bars = ($("aiBars")?.value || "").trim();
     const inst = ($("aiInstruments")?.value || "").trim();
     const tags = [];
-    if (f) tags.push(`附件 ${f.name}`);
+    if (parsedAudioName) tags.push(`已解析 ${parsedAudioName}`);
+    else if (f) tags.push(`附件 ${f.name}`);
     if (bars) tags.push(`${bars} 小节`);
     if (inst) tags.push(inst);
     sum.textContent = tags.length
@@ -1426,7 +1740,35 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       : "扒谱参数与音频附件（默认：模型自主小节与乐器）";
   }
 
-  $("aiAudioFile")?.addEventListener("change", updateAiParamsSummary);
+  $("aiAudioFile")?.addEventListener("change", async () => {
+    updateAiParamsSummary();
+    const file = $("aiAudioFile")?.files?.[0] || null;
+    if (file) {
+      await attachAudioToCurrentChat(file);
+    }
+  });
+  btnChatAttachAudio?.addEventListener("click", () => {
+    $("aiAudioFile")?.click();
+  });
+  btnRemoveChatAudio?.addEventListener("click", async () => {
+    const fileEl = $("aiAudioFile");
+    if (fileEl) fileEl.value = "";
+    lastUploadedFileSig = "";
+    if (chatSessionId && chatSession?.attachedAudio) {
+      try {
+        const res = await removeChatAttachment(chatSessionId);
+        chatSession.attachedAudio = null;
+        if (res.contextStats) {
+          chatSession.contextStats = res.contextStats;
+          updateContextMeter(res.contextStats);
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    renderChatAudioChip(null);
+    updateAiParamsSummary();
+  });
   $("aiBars")?.addEventListener("input", updateAiParamsSummary);
   $("aiInstruments")?.addEventListener("input", updateAiParamsSummary);
 
@@ -1449,6 +1791,10 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     btnNewChat.addEventListener("click", async () => {
       if (chatStreaming && chatAbortCtrl) chatAbortCtrl.abort();
       if (chatSessionId) await stopChatSession(chatSessionId);
+      const fileEl = $("aiAudioFile");
+      if (fileEl) fileEl.value = "";
+      lastUploadedFileSig = "";
+      renderChatAudioChip(null);
       await ensureChatSession(true);
     });
   }
@@ -1657,17 +2003,27 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const instruments =
       instRaw && !/^(?:auto|自动|模型自主|模型决定|不限)$/i.test(instRaw) ? instRaw : "auto";
     const audioFile = $("aiAudioFile").files?.[0] || null;
-    const hasDialogHistory = Boolean(sess?.contextStats?.totalMessages > 0 || sess?.compactedSummary);
+    if (audioUploadingPromise) {
+      await audioUploadingPromise;
+    }
+    const alreadyUploadedInChat = Boolean(
+      chatSession?.attachedAudio && (!audioFile || fileSignature(audioFile) === lastUploadedFileSig)
+    );
+    const hasDialogHistory = Boolean(
+      sess?.contextStats?.totalMessages > 0 || sess?.compactedSummary || alreadyUploadedInChat
+    );
 
     activeJobCard = ensureJobProgressBubble(
-      hasDialogHistory
-        ? "已携带对话共识，正在创建 OpenAI 兼容扒谱任务…"
-        : "正在创建 OpenAI 兼容扒谱任务…"
+      alreadyUploadedInChat
+        ? `已携带已解析音频「${chatSession.attachedAudio.filename}」与对话共识，正在创建 OpenAI 兼容扒谱任务…`
+        : hasDialogHistory
+          ? "已携带对话共识，正在创建 OpenAI 兼容扒谱任务…"
+          : "正在创建 OpenAI 兼容扒谱任务…"
     );
 
     try {
       let payload;
-      if (audioFile) {
+      if (audioFile && !alreadyUploadedInChat) {
         const fd = new FormData();
         fd.append("file", audioFile);
         if (prompt) fd.append("prompt", prompt);
@@ -1678,12 +2034,18 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         payload = fd;
       } else {
         payload = {
-          prompt: prompt || (hasDialogHistory ? "" : `为《${currentMeta.title}》创作精炼高质量总谱与独立分谱`),
+          prompt:
+            prompt ||
+            (hasDialogHistory
+              ? ""
+              : currentMeta?.isEmpty
+                ? "创作一首精炼高质量总谱与独立分谱"
+                : `为《${currentMeta.title}》创作精炼高质量总谱与独立分谱`),
           mode,
           measuresHint: bars || undefined,
           instruments,
           chatSessionId: sess?.sessionId || undefined,
-          title: prompt || hasDialogHistory ? undefined : currentMeta.title,
+          title: prompt || hasDialogHistory || currentMeta?.isEmpty ? undefined : currentMeta.title,
         };
       }
 

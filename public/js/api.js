@@ -45,17 +45,102 @@ export async function getText(url, fallback = "") {
   }
 }
 
-export async function listScores() {
+const EMPTY_META = {
+  id: "__empty__",
+  isEmpty: true,
+  title: "暂无曲目",
+  subtitleCn: "",
+  subtitleEn: "",
+  composer: "",
+  arranger: "",
+  keySignature: "—",
+  timeSignature: "—",
+  measureCount: 0,
+  totalMeasures: 0,
+  durationSeconds: 0,
+  isPreset: false,
+  sections: [],
+  parts: [],
+};
+
+export function buildEmptyBundle() {
+  return {
+    empty: true,
+    meta: { ...EMPTY_META },
+    xml: "",
+    timing: {
+      total: 0,
+      measureStarts: [0],
+      measureDurations: [1],
+      measureBeats: [4],
+      notes: [],
+      sections: [],
+      pedalSpans: [],
+    },
+    systems: [],
+    activePartSlug: null,
+    activePartId: null,
+    isMultiPartView: false,
+  };
+}
+
+export async function getScoreLibrary() {
   const data = await getJson("/api/scores", null);
-  return data && Array.isArray(data.scores) ? data.scores : [FALLBACK_META];
+  if (data && Array.isArray(data.scores)) {
+    return {
+      scores: data.scores,
+      hiddenPresetsCount: Number(data.hiddenPresetsCount || 0),
+      hiddenPresets: Array.isArray(data.hiddenPresets) ? data.hiddenPresets : [],
+      fromBackend: true,
+    };
+  }
+  return {
+    scores: [FALLBACK_META],
+    hiddenPresetsCount: 0,
+    hiddenPresets: [],
+    fromBackend: false,
+  };
+}
+
+export async function listScores() {
+  const lib = await getScoreLibrary();
+  return lib.scores;
+}
+
+export async function deleteScore(scoreId) {
+  const res = await fetch(`/api/scores/${encodeURIComponent(scoreId)}`, {
+    method: "DELETE",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `删除曲目失败 (${res.status})`);
+  return data;
+}
+
+export async function restorePresetScores(id = null) {
+  const res = await fetch("/api/scores/restore-presets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(id ? { id } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `恢复预置曲目失败 (${res.status})`);
+  return data;
 }
 
 /**
  * 加载任意曲目的总谱或指定单乐器独立分解谱（自动兼容预构建 systems/timing 与通用 MusicXML 切片）
  */
 export async function loadScoreBundle(scoreId = DEMO_ID, partSlug = null) {
-  const scores = await listScores();
-  let meta = scores.find((s) => s.id === scoreId) || scores.find((s) => s.id === DEMO_ID) || scores[0] || FALLBACK_META;
+  const lib = await getScoreLibrary();
+  const scores = lib.scores;
+  if (lib.fromBackend && scores.length === 0) {
+    return buildEmptyBundle();
+  }
+  let meta =
+    (scoreId ? scores.find((s) => s.id === scoreId) : null) ||
+    scores.find((s) => s.id === DEMO_ID) ||
+    scores[0] ||
+    FALLBACK_META;
 
   const base = meta.fullScoreUrl
     ? meta.fullScoreUrl.replace(/\/[^/]+$/, "")
@@ -270,6 +355,27 @@ export async function compactChatSession(sessionId, options = {}) {
 export async function stopChatSession(sessionId) {
   const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/stop`, { method: "POST" });
   return res.json().catch(() => ({ ok: false }));
+}
+
+export async function uploadChatAttachment(sessionId, file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/attachment`, {
+    method: "POST",
+    body: fd,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `音频解析失败 (${res.status})`);
+  return data;
+}
+
+export async function removeChatAttachment(sessionId) {
+  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/attachment`, {
+    method: "DELETE",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `移除附件失败 (${res.status})`);
+  return data;
 }
 
 export async function streamChatMessage(sessionId, payload, onEvent, signal = null) {

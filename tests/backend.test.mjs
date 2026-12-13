@@ -585,11 +585,41 @@ describe('Astra Score Studio 后端全链路集成测试', () => {
     assert.ok(totalNotes > 200, `钢琴独奏应有丰富音符（实际 ${totalNotes}）`);
     assert.ok(totalCC64 > 20, `钢琴独奏应包含真实 CC64 延音踏板事件（实际 ${totalCC64}）`);
 
-    // 目录穿越与预置曲删除保护
+    // 目录穿越防护与预置曲可逆删除 / 恢复闭环
     const travRes = await fetch(`${baseUrl}/api/scores/five-centimeters-piano/files/../../package.json`);
     assert.ok(travRes.status === 404 || travRes.status === 403);
-    const delRes = await fetch(`${baseUrl}/api/scores/five-centimeters-piano`, { method: 'DELETE' });
-    assert.equal(delRes.status, 403);
+
+    const delPresetRes = await fetch(`${baseUrl}/api/scores/five-centimeters-quartet`, { method: 'DELETE' });
+    assert.equal(delPresetRes.status, 200);
+    const delPresetJson = await delPresetRes.json();
+    assert.equal(delPresetJson.ok, true);
+    assert.equal(delPresetJson.isPreset, true);
+    assert.equal(delPresetJson.hidden, true);
+    assert.equal(delPresetJson.hiddenPresetsCount, 1);
+
+    // 隐藏后不再出现在列表和详情中，但磁盘只读源文件仍完好
+    const afterDelList = await (await fetch(`${baseUrl}/api/scores`)).json();
+    assert.ok(!afterDelList.scores.some((s) => s.id === 'five-centimeters-quartet'));
+    assert.equal(afterDelList.hiddenPresetsCount, 1);
+    const hiddenGetRes = await fetch(`${baseUrl}/api/scores/five-centimeters-quartet`);
+    assert.equal(hiddenGetRes.status, 404);
+    assert.ok(
+      fs.existsSync(path.join(PROJECT_ROOT, 'public', 'scores', 'five-centimeters-quartet', 'meta.json')),
+      '预置曲隐藏不得破坏磁盘源文件'
+    );
+
+    // 一键恢复预置曲目
+    const restoreRes = await fetch(`${baseUrl}/api/scores/restore-presets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(restoreRes.status, 200);
+    const restoreJson = await restoreRes.json();
+    assert.equal(restoreJson.ok, true);
+    assert.deepEqual(restoreJson.restoredIds, ['five-centimeters-quartet']);
+    assert.equal(restoreJson.hiddenPresetsCount, 0);
+    assert.ok(restoreJson.scores.some((s) => s.id === 'five-centimeters-quartet'));
   });
 
   it('3. 上传 .musicxml / .mxl (ZIP) / .mid 自动转换、拆分独立分谱与删除', async () => {
@@ -685,11 +715,16 @@ describe('Astra Score Studio 后端全链路集成测试', () => {
     assert.equal(upMidJson.score.composer, '', '未标注作曲人的上传 MIDI composer 应置空而非 Unknown Composer');
     assert.equal(upMidJson.score.arranger, '', '无改编者的上传 MIDI arranger 应置空');
 
-    // 验证可删除上传曲目
+    // 验证可永久删除上传曲目
     const delRes = await fetch(`${baseUrl}/api/scores/${encodeURIComponent(upMidJson.score.id)}`, {
       method: 'DELETE'
     });
     assert.equal(delRes.status, 200);
+    const delJson = await delRes.json();
+    assert.equal(delJson.isPreset, false);
+    assert.equal(delJson.hidden, false);
+    const afterUserDel = await fetch(`${baseUrl}/api/scores/${encodeURIComponent(upMidJson.score.id)}`);
+    assert.equal(afterUserDel.status, 404);
   });
 
   it('4. OpenAI 兼容 Chat Completions 流式扒谱、SSE 推送、自动降级与多轮 Steer', async () => {
@@ -843,7 +878,10 @@ describe('Astra Score Studio 后端全链路集成测试', () => {
     const latestReq = mockAi.capturedRequests.slice(beforeCount).find((r) => r.url === '/v1/chat/completions');
     assert.ok(latestReq, '应发出 /v1/chat/completions 请求');
     const userMsg = latestReq.body.messages.find((m) => m.role === 'user');
-    assert.ok(String(userMsg.content).includes('estimatedBpm'), '发给模型的 prompt 应包含本地声学分析摘要');
+    assert.ok(
+      String(userMsg.content).includes('已解码并提取的上传音频真实内容报告') && String(userMsg.content).includes('BPM'),
+      '发给模型的 prompt 应包含本地声学分析报告'
+    );
   });
 
   it('7. 开源 SoundFont 目录、Range 校验与自包含前端 AudioWorklet 依赖校验', async () => {
@@ -986,5 +1024,72 @@ describe('Astra Score Studio 后端全链路集成测试', () => {
     await sendSmall('第一轮长需求说明：' + '段落细节编配讨论'.repeat(420));
     const autoText = await sendSmall('第二轮超阈值消息：' + '继续细化高潮段声部对位'.repeat(420));
     assert.ok(autoText.includes('event: compact_done'), '达到阈值时应自动触发上下文压缩并推送 compact_done');
+  });
+
+  it('9. 对话中上传音频实时解析、声学内容注入模型上下文与扒谱任务无缝复用', async () => {
+    const createRes = await fetch(`${baseUrl}/api/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(createRes.status, 201);
+    const sid = (await createRes.json()).session.sessionId;
+
+    // 9a. 上传真实 WAV 音频到当前对话会话并立即执行 FFmpeg + DSP 声学解析
+    const wavBuf = buildTestWavAMajor(4);
+    const mpWav = buildMultipartBody(
+      {},
+      [{ fieldName: 'file', filename: 'a-major-dialog-test.wav', contentType: 'audio/wav', buffer: wavBuf }]
+    );
+    const attRes = await fetch(`${baseUrl}/api/ai/chat/${encodeURIComponent(sid)}/attachment`, {
+      method: 'POST',
+      headers: { 'Content-Type': mpWav.contentType },
+      body: mpWav.body
+    });
+    assert.equal(attRes.status, 200);
+    const attJson = await attRes.json();
+    assert.equal(attJson.ok, true);
+    assert.equal(attJson.attachedAudio.filename, 'a-major-dialog-test.wav');
+    assert.equal(attJson.attachedAudio.kind, 'audio');
+    assert.ok(attJson.attachedAudio.durationSeconds >= 3.5);
+    assert.ok(attJson.attachedAudio.estimatedBpm > 0);
+    assert.ok(attJson.attachedAudio.totalMeasures >= 1);
+    assert.ok(attJson.notice && attJson.notice.kind === 'audio_attachment');
+
+    // 9b. 在对话框发消息，验证发送给模型的上下文已注入完整声学内容报告（而非仅文件名）
+    const beforeChatReq = mockAi.capturedRequests.length;
+    const chatRes = await fetch(`${baseUrl}/api/ai/chat/${encodeURIComponent(sid)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ content: '帮我分析刚才上传音频的调性、速度和和弦走向' })
+    });
+    assert.equal(chatRes.status, 200);
+    await chatRes.text();
+    const sentReq = mockAi.capturedRequests.slice(beforeChatReq).find((r) => r.url === '/v1/chat/completions');
+    assert.ok(sentReq, '应向模型发起对话请求');
+    const sysPrompt = String(sentReq.body.messages.find((m) => m.role === 'system')?.content || '');
+    assert.ok(sysPrompt.includes('已解码并提取的上传音频真实内容报告'), '对话系统上下文应注入已解析的真实声学报告');
+    assert.ok(sysPrompt.includes('a-major-dialog-test.wav') && sysPrompt.includes('BPM'), '声学报告应包含文件名与速度 BPM');
+    assert.ok(sysPrompt.includes('逐小节声学/音符轮廓') && sysPrompt.includes('LH:'), '声学报告应包含逐小节和弦与高低音轮廓');
+
+    // 9c. 不重复上传文件，仅传 chatSessionId 启动 dsp_only 扒谱，验证无缝复用对话附件与分析缓存
+    const txRes = await fetch(`${baseUrl}/api/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chatSessionId: sid, mode: 'dsp_only' })
+    });
+    assert.equal(txRes.status, 202);
+    const txJob = await txRes.json();
+    assert.equal(txJob.inputFileName, 'a-major-dialog-test.wav');
+    const txEvs = await collectSseUntilTerminal(`${baseUrl}${txJob.streamUrl}`);
+    assert.ok(txEvs.some((e) => e.event === 'done'), '仅传 chatSessionId 应复用已解析音频并成功出谱');
+
+    // 9d. 删除对话附件后，上下文应移除该音频报告
+    const delAttRes = await fetch(`${baseUrl}/api/ai/chat/${encodeURIComponent(sid)}/attachment`, {
+      method: 'DELETE'
+    });
+    assert.equal(delAttRes.status, 200);
+    const afterSess = (await (await fetch(`${baseUrl}/api/ai/chat/${encodeURIComponent(sid)}`)).json()).session;
+    assert.equal(afterSess.attachedAudio, null);
   });
 });
