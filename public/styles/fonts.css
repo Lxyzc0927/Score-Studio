@@ -1,0 +1,80 @@
+/* Astra Score Studio — 100% local font faces. No system fallback is intended anywhere. */
+
+@font-face {
+  font-family: "Playfair Display";
+  src: url("/fonts/PlayfairDisplay-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "DM Mono";
+  src: url("/fonts/DMMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Sans";
+  src: url("/fonts/NotoSans-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Serif SC";
+  src: url("/fonts/NotoSerifSC-VF.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("/fonts/NotoSansSC-VF.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Serif";
+  src: url("/fonts/NotoSerif-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Noto Serif";
+  src: url("/fonts/NotoSerif-Italic.ttf") format("truetype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: block;
+}
+
+/* Music text inside the engraving uses the local classical serif, never a system font. */
+.system-view text,
+.system-view tspan {
+  font-family: "Noto Serif", serif !important;
+}
+
+/* Tempo & Italian expression words match LilyPond classical regular-italic engraving (not heavy bold). */
+.system-view g.osmd-tempo text,
+.system-view g.osmd-tempo tspan {
+  font-weight: 400 !important;
+  font-style: italic !important;
+}
+.system-view g.vf-stavetempo text,
+.system-view g.vf-stavetempo tspan {
+  font-weight: 400 !important;
+  font-style: normal !important;
+}
+.system-view g.vf-rehearsal text,
+.system-view g.vf-rehearsal tspan {
+  font-weight: 700 !important;
+  font-style: normal !important;
+}

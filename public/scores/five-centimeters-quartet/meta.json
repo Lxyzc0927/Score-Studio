@@ -1,0 +1,96 @@
+{
+  "id": "five-centimeters-quartet",
+  "source": "preset",
+  "title": "One more time, One more chance",
+  "subtitleCn": "秒速五厘米",
+  "subtitleEn": "5 Centimeters per Second",
+  "composer": "Masayoshi Yamazaki",
+  "arranger": "Astra Chamber Arr.",
+  "totalMeasures": 24,
+  "initialTempo": 66,
+  "keySignature": {
+    "fifths": 3,
+    "mode": "major"
+  },
+  "timeSignature": {
+    "beats": 4,
+    "beatType": 4
+  },
+  "sections": [
+    {
+      "name": "前奏",
+      "startMeasure": 1,
+      "endMeasure": 4
+    },
+    {
+      "name": "A段",
+      "rehearsal": "A",
+      "startMeasure": 5,
+      "endMeasure": 12
+    },
+    {
+      "name": "B段",
+      "rehearsal": "B",
+      "startMeasure": 13,
+      "endMeasure": 20
+    },
+    {
+      "name": "尾声",
+      "rehearsal": "C",
+      "startMeasure": 21,
+      "endMeasure": 24
+    }
+  ],
+  "fullScorePath": "full_score.musicxml",
+  "midiPath": "playback.mid",
+  "parts": [
+    {
+      "id": "P1",
+      "slug": "piano",
+      "name": "钢琴",
+      "instrumentFamily": "keyboard",
+      "gmProgram": 0,
+      "channel": 0,
+      "staves": 2,
+      "isPercussion": false,
+      "scorePath": "parts/piano.musicxml",
+      "color": "#B93B5D"
+    },
+    {
+      "id": "P2",
+      "slug": "violin",
+      "name": "小提琴",
+      "instrumentFamily": "strings",
+      "gmProgram": 40,
+      "channel": 1,
+      "staves": 1,
+      "isPercussion": false,
+      "scorePath": "parts/violin.musicxml",
+      "color": "#0A7883"
+    },
+    {
+      "id": "P3",
+      "slug": "cello",
+      "name": "大提琴",
+      "instrumentFamily": "strings",
+      "gmProgram": 42,
+      "channel": 2,
+      "staves": 1,
+      "isPercussion": false,
+      "scorePath": "parts/cello.musicxml",
+      "color": "#7D5C36"
+    },
+    {
+      "id": "P4",
+      "slug": "flute",
+      "name": "长笛",
+      "instrumentFamily": "woodwind",
+      "gmProgram": 73,
+      "channel": 3,
+      "staves": 1,
+      "isPercussion": false,
+      "scorePath": "parts/flute.musicxml",
+      "color": "#5B6B94"
+    }
+  ]
+}

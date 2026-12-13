@@ -1,0 +1,14 @@
+{
+  "name": "astra-score-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Astra Score Studio — local-first piano score visual system",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "build:score": "node scripts/build-score.mjs"
+  },
+  "dependencies": {
+    "opensheetmusicdisplay": "3.0.0"
+  }
+}

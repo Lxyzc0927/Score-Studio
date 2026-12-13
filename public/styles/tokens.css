@@ -1,0 +1,125 @@
+:root {
+  /* paper */
+  --paper-0: #f9f2ef;
+  --paper-1: #fcf7f4;
+  --paper-2: #fbf9f5;
+  --paper-warm: #fbf6f3;
+
+  /* ink */
+  --ink: #141011;
+  --ink-soft: #2a2526;
+  --ink-mute: #6e6664;
+  --ink-faint: #766e6c;
+  --ink-note: #4b4341;
+
+  /* sakura / rose */
+  --sakura-cn: #89686b;
+  --sakura-accent: #9e435a;
+  --rose-deep: #9a3d50;
+  --rose-cursor: #c74366;
+  --rose-cursor-tri: #aa334a;
+
+  /* hands */
+  --lh: #0a7883;
+  --lh-press-a: #41aeb3;
+  --lh-press-b: #45bac2;
+  --lh-press-c: #40b5bd;
+  --lh-press-edge: #136e6e;
+  --lh-sus-a: #94bdbd;
+  --lh-sus-b: #a6d5d8;
+  --lh-sus-c: #b2dddf;
+  --lh-sus-edge: #8fb0b2;
+
+  --rh: #b93b5d;
+  --rh-press-a: #d96686;
+  --rh-press-b: #ee7193;
+  --rh-press-c: #ed7a9a;
+  --rh-press-edge: #9c3e57;
+  --rh-sus-a: #f2c4d1;
+  --rh-sus-b: #f7d7e1;
+  --rh-sus-c: #fadfe7;
+  --rh-sus-edge: #c9a2ac;
+
+  /* rules */
+  --rule-strong: #c7c2bf;
+  --rule-soft: #c1bfbb;
+  --rule-mid: #c4bfbc;
+
+  /* keyboard */
+  --frame: #2b282b;
+  --felt-1: #6c3549;
+  --felt-2: #a63f5c;
+  --felt-3: #88636c;
+  --key-gap: #a09e9d;
+  --key-shadow: #dcdad8;
+
+  /* stage metrics (1280 × 720 base) */
+  --stage-w: 1280px;
+  --stage-h: 720px;
+  --gutter: 52px;
+  --content-w: 1176px;
+
+  --layer-meta-h: 110px;
+  --layer-score-top: 111px;
+  --layer-score-h: 364px;
+  --layer-status-top: 475px;
+  --layer-status-h: 48px;
+  --layer-keys-top: 522px;
+  --layer-keys-h: 145px;
+  --layer-time-top: 667px;
+  --layer-time-h: 53px;
+
+  --font-display: "Playfair Display";
+  --font-serif-sc: "Noto Serif SC";
+  --font-sans-sc: "Noto Sans SC";
+  --font-sans: "Noto Sans";
+  --font-serif: "Noto Serif";
+  --font-mono: "DM Mono";
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(90% 72% at 0% 0%, #f9f2ef 0%, #fbf4f1 34%, rgba(251, 244, 241, 0) 70%),
+    radial-gradient(80% 62% at 100% 44%, #fbf6f3 0%, rgba(251, 246, 243, 0) 66%),
+    linear-gradient(180deg, #fcf7f4 0%, #fbf9f5 58%, #fbf9f5 100%);
+  color: var(--ink);
+  font-family: var(--font-sans-sc);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+#viewport {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+#stage {
+  position: absolute;
+  width: var(--stage-w);
+  height: var(--stage-h);
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  overflow: hidden;
+}

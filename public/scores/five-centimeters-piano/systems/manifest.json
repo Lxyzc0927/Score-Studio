@@ -1,0 +1,196 @@
+{
+  "systems": [
+    {
+      "index": 1,
+      "start": 1,
+      "end": 4,
+      "file": "sys-01.musicxml"
+    },
+    {
+      "index": 2,
+      "start": 5,
+      "end": 8,
+      "file": "sys-02.musicxml"
+    },
+    {
+      "index": 3,
+      "start": 9,
+      "end": 12,
+      "file": "sys-03.musicxml"
+    },
+    {
+      "index": 4,
+      "start": 13,
+      "end": 16,
+      "file": "sys-04.musicxml"
+    },
+    {
+      "index": 5,
+      "start": 17,
+      "end": 20,
+      "file": "sys-05.musicxml"
+    },
+    {
+      "index": 6,
+      "start": 21,
+      "end": 22,
+      "file": "sys-06.musicxml"
+    },
+    {
+      "index": 7,
+      "start": 23,
+      "end": 24,
+      "file": "sys-07.musicxml"
+    },
+    {
+      "index": 8,
+      "start": 25,
+      "end": 26,
+      "file": "sys-08.musicxml"
+    },
+    {
+      "index": 9,
+      "start": 27,
+      "end": 28,
+      "file": "sys-09.musicxml"
+    },
+    {
+      "index": 10,
+      "start": 29,
+      "end": 31,
+      "file": "sys-10.musicxml"
+    },
+    {
+      "index": 11,
+      "start": 32,
+      "end": 34,
+      "file": "sys-11.musicxml"
+    },
+    {
+      "index": 12,
+      "start": 35,
+      "end": 36,
+      "file": "sys-12.musicxml"
+    },
+    {
+      "index": 13,
+      "start": 37,
+      "end": 39,
+      "file": "sys-13.musicxml"
+    },
+    {
+      "index": 14,
+      "start": 40,
+      "end": 41,
+      "file": "sys-14.musicxml"
+    },
+    {
+      "index": 15,
+      "start": 42,
+      "end": 43,
+      "file": "sys-15.musicxml"
+    },
+    {
+      "index": 16,
+      "start": 44,
+      "end": 45,
+      "file": "sys-16.musicxml"
+    },
+    {
+      "index": 17,
+      "start": 46,
+      "end": 47,
+      "file": "sys-17.musicxml"
+    },
+    {
+      "index": 18,
+      "start": 48,
+      "end": 50,
+      "file": "sys-18.musicxml"
+    },
+    {
+      "index": 19,
+      "start": 51,
+      "end": 54,
+      "file": "sys-19.musicxml"
+    },
+    {
+      "index": 20,
+      "start": 55,
+      "end": 56,
+      "file": "sys-20.musicxml"
+    },
+    {
+      "index": 21,
+      "start": 57,
+      "end": 58,
+      "file": "sys-21.musicxml"
+    },
+    {
+      "index": 22,
+      "start": 59,
+      "end": 60,
+      "file": "sys-22.musicxml"
+    },
+    {
+      "index": 23,
+      "start": 61,
+      "end": 62,
+      "file": "sys-23.musicxml"
+    },
+    {
+      "index": 24,
+      "start": 63,
+      "end": 64,
+      "file": "sys-24.musicxml"
+    },
+    {
+      "index": 25,
+      "start": 65,
+      "end": 66,
+      "file": "sys-25.musicxml"
+    },
+    {
+      "index": 26,
+      "start": 67,
+      "end": 68,
+      "file": "sys-26.musicxml"
+    },
+    {
+      "index": 27,
+      "start": 69,
+      "end": 70,
+      "file": "sys-27.musicxml"
+    },
+    {
+      "index": 28,
+      "start": 71,
+      "end": 71,
+      "file": "sys-28.musicxml"
+    },
+    {
+      "index": 29,
+      "start": 72,
+      "end": 72,
+      "file": "sys-29.musicxml"
+    },
+    {
+      "index": 30,
+      "start": 73,
+      "end": 74,
+      "file": "sys-30.musicxml"
+    },
+    {
+      "index": 31,
+      "start": 75,
+      "end": 78,
+      "file": "sys-31.musicxml"
+    },
+    {
+      "index": 32,
+      "start": 79,
+      "end": 82,
+      "file": "sys-32.musicxml"
+    }
+  ]
+}

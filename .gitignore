@@ -1,0 +1,26 @@
+# Astra Score Studio
+node_modules/
+vendor_dl/
+.claude/
+
+# 敏感配置与密钥（严禁提交）
+.env
+.env.*
+!.env.example
+data/
+
+# 大体积开源音色库（克隆后可在页面「分谱与曲库 -> 开源音库」一键下载）
+soundfonts/*.sf2
+soundfonts/*.sf3
+soundfonts/*.SF2
+soundfonts/*.SF3
+soundfonts/*.part
+
+# 开发截图与临时日志
+shots/
+public/shots/
+*.log
+*.part
+*.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,96 @@
+{
+  "id": "five-centimeters-piano",
+  "title": "One more time, One more chance",
+  "subtitleCn": "秒速五厘米",
+  "subtitleEn": "5 Centimeters per Second",
+  "composer": "Masayoshi Yamazaki",
+  "arranger": "Animenz",
+  "arrangerLabel": "钢琴改编",
+  "keySignature": "A major",
+  "timeSignature": "4/4",
+  "measureCount": 82,
+  "totalMeasures": 82,
+  "durationSeconds": 335,
+  "sections": [
+    {
+      "id": "intro",
+      "label": "前奏",
+      "start": 1,
+      "end": 4
+    },
+    {
+      "id": "a",
+      "label": "A段",
+      "start": 5,
+      "end": 12
+    },
+    {
+      "id": "b",
+      "label": "B段",
+      "start": 13,
+      "end": 20
+    },
+    {
+      "id": "c",
+      "label": "C段",
+      "start": 21,
+      "end": 31
+    },
+    {
+      "id": "d",
+      "label": "D段",
+      "start": 32,
+      "end": 39
+    },
+    {
+      "id": "e",
+      "label": "E段",
+      "start": 40,
+      "end": 50
+    },
+    {
+      "id": "f",
+      "label": "F段",
+      "start": 51,
+      "end": 54
+    },
+    {
+      "id": "g",
+      "label": "G段",
+      "start": 55,
+      "end": 62
+    },
+    {
+      "id": "h",
+      "label": "H段",
+      "start": 63,
+      "end": 70
+    },
+    {
+      "id": "i",
+      "label": "I段",
+      "start": 71,
+      "end": 76
+    },
+    {
+      "id": "j",
+      "label": "J段",
+      "start": 77,
+      "end": 82
+    }
+  ],
+  "demo": true,
+  "parts": [
+    {
+      "id": "P1",
+      "slug": "piano",
+      "name": "钢琴",
+      "instrument": "Acoustic Grand Piano",
+      "gmProgram": 0,
+      "program": 1,
+      "channel": 0,
+      "staves": 2,
+      "scorePath": "parts/piano.musicxml"
+    }
+  ]
+}

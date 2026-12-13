@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Astra Score Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico">
+  <link rel="stylesheet" href="/styles/fonts.css">
+  <link rel="stylesheet" href="/styles/tokens.css">
+  <link rel="stylesheet" href="/styles/stage.css">
+  <link rel="stylesheet" href="/styles/drawers.css">
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage">
+      <!-- Layer 1 · meta -->
+      <header class="meta">
+        <h1 class="title" id="scoreTitle">One more time, One more chance</h1>
+        <div class="subtitle-row" id="subtitleRow">
+          <div class="subtitle-cn" id="scoreSubtitleCn">秒速五厘米</div>
+          <span class="subtitle-rule" id="subtitleRule"></span>
+          <div class="subtitle-en" id="scoreSubtitleEn">5 Centimeters per Second</div>
+        </div>
+
+        <div class="credits" id="creditsBlock">
+          <div class="credit-label credit-label--composer" id="creditComposerLabel">作曲</div>
+          <div class="credit-label credit-label--arranger" id="creditArrangerLabel">钢琴改编</div>
+          <span class="credit-rule" id="creditRule"></span>
+          <div class="credit-name credit-name--composer" id="creditComposer">Masayoshi Yamazaki</div>
+          <div class="credit-name credit-name--arranger" id="creditArranger">Animenz</div>
+        </div>
+      </header>
+
+      <!-- Layer 2 · score -->
+      <section class="score" id="scoreLayer" aria-label="五线谱">
+        <div class="score__viewport" id="scoreViewport">
+          <div class="score__sheet" id="scoreSheet">
+            <div id="osmd"></div>
+          </div>
+          <div class="score__overlay">
+            <div class="measure-tint" id="measureTint"></div>
+            <div class="cursor" id="cursor">
+              <span class="cursor__glow"></span>
+              <span class="cursor__line"></span>
+              <span class="cursor__cap"></span>
+            </div>
+            <div class="measure-number" id="systemNumber"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Layer 3 · status -->
+      <section class="status" id="status">
+        <span class="status__swatch status__swatch--lh" data-toggle-hand="2" title="点击切换左手静音"></span>
+        <span class="status__label status__label--lh" data-toggle-hand="2" title="点击切换左手静音">左手</span>
+        <span class="status__swatch status__swatch--rh" data-toggle-hand="1" title="点击切换右手静音"></span>
+        <span class="status__label status__label--rh" data-toggle-hand="1" title="点击切换右手静音">右手</span>
+        <span class="status__rule status__rule--left"></span>
+
+        <svg class="pedal" viewBox="0 0 29 16" aria-hidden="true">
+          <defs>
+            <linearGradient id="pedalPadOn" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#b47548"></stop>
+              <stop offset="52%" stop-color="#9e623d"></stop>
+              <stop offset="100%" stop-color="#7c5231"></stop>
+            </linearGradient>
+            <linearGradient id="pedalBaseOn" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#a56e4d"></stop>
+              <stop offset="100%" stop-color="#845234"></stop>
+            </linearGradient>
+          </defs>
+          <rect class="pedal__glow" x="2.2" y="7.4" width="24.6" height="8.0" rx="3.4"></rect>
+          <rect class="pedal__base" x="0.2" y="13.0" width="28.6" height="2.4" rx="1.2"></rect>
+          <rect class="pedal__stem" x="3.1" y="2.0" width="2.3" height="8.6" rx="1.0"></rect>
+          <rect class="pedal__pad" x="3.1" y="0.4" width="21.2" height="3.8" rx="1.9"></rect>
+        </svg>
+        <span class="status__label status__label--pedal">延音踏板</span>
+        <span class="status__rule status__rule--inst"></span>
+
+        <div class="status__inst" title="选择音色库乐器，点击或拖动下方 88 键钢琴实时演奏">
+          <svg class="status__inst-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6.2 11.8V4.2l6.6-1.3v7.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"></path>
+            <ellipse cx="4.5" cy="12" rx="2.1" ry="1.5" fill="currentColor"></ellipse>
+            <ellipse cx="11.1" cy="10.7" rx="2.1" ry="1.5" fill="currentColor"></ellipse>
+          </svg>
+          <span class="status__inst-label" id="stageInstrumentLabel">音乐会三角钢琴</span>
+          <svg class="status__inst-caret" viewBox="0 0 10 6" aria-hidden="true">
+            <path d="M1.2 1.2 5 4.8l3.8-3.6" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <select class="status__select" id="stageInstrument" aria-label="演奏乐器音色"></select>
+        </div>
+
+        <div class="status__right">
+          <span class="section-name" id="sectionName">前奏</span>
+          <span class="status__rule status__rule--right"></span>
+          <span class="measure-now" id="measureNow">01</span>
+          <span class="measure-sep">/</span>
+          <span class="measure-total" id="measureTotal">82</span>
+          <span class="measure-word">小节</span>
+        </div>
+      </section>
+
+      <!-- Layer 4 · keyboard -->
+      <section class="keys-wrap" aria-label="钢琴键盘">
+        <div class="keys-inner">
+          <div class="keys" id="keys"></div>
+          <div class="key-seams"></div>
+          <div class="felt"></div>
+          <div class="felt-shadow"></div>
+        </div>
+      </section>
+
+      <!-- Layer 5 · timeline -->
+      <section class="timeline">
+        <span class="time time--now" id="timeNow">0:00</span>
+        <span class="time time--total" id="timeTotal">5:35</span>
+        <div class="track" id="track">
+          <div class="track__fill" id="trackFill"></div>
+          <div id="ticks"></div>
+          <div class="knob" id="knob"></div>
+        </div>
+      </section>
+
+      <!-- ambient controls (hidden until edge hover / shortcut) -->
+      <div class="ambient" id="ambient">
+        <button class="ambient__btn" data-act="prev" title="上一小节 (←)">
+          <svg viewBox="0 0 16 16"><path d="M3.5 3v10M13 3.5 5.5 8 13 12.5z"/></svg>
+        </button>
+        <button class="ambient__btn" data-act="play" title="播放 / 暂停 (Space)" id="btnPlay">
+          <svg viewBox="0 0 16 16" id="iconPlay"><path d="M4.5 3.2 12.5 8l-8 4.8z"/></svg>
+        </button>
+        <button class="ambient__btn" data-act="next" title="下一小节 (→)">
+          <svg viewBox="0 0 16 16"><path d="M12.5 3v10M3 3.5 10.5 8 3 12.5z"/></svg>
+        </button>
+        <span class="ambient__sep"></span>
+        <button class="ambient__btn" data-act="slower" title="减速 ([)">−</button>
+        <span class="ambient__rate" id="rateLabel">1.00×</span>
+        <button class="ambient__btn" data-act="faster" title="加速 (])">+</button>
+        <span class="ambient__sep"></span>
+        <button class="ambient__btn" data-act="loop" title="A-B 循环 (L)">
+          <svg viewBox="0 0 16 16"><path d="M3 6.2V5a1.4 1.4 0 0 1 1.4-1.4h7.2M13 9.8V11a1.4 1.4 0 0 1-1.4 1.4H4.4"/><path d="m10 1.8 1.8 1.8L10 5.4M6 10.6 4.2 12.4 6 14.2"/></svg>
+          <span>A–B</span>
+        </button>
+        <div class="ambient__vol" id="ambientVol">
+          <button class="ambient__btn ambient__vol-btn" data-act="mute" title="点击静音 / 取消静音" id="btnMute" aria-label="静音或取消静音">
+            <svg viewBox="0 0 16 16" id="iconMute"><path d="M7.5 2.6 4.2 5.4H2v5.2h2.2l3.3 2.8z"/><path d="M10.4 5.8a3 3 0 0 1 0 4.4M12.3 3.9a5.6 5.6 0 0 1 0 8.2"/></svg>
+          </button>
+          <input class="ambient__vol-slider" id="volumeSlider" type="range" min="0" max="100" value="85" aria-label="主音量" title="拖动调节音量">
+          <span class="ambient__vol-pct" id="volumePct">85%</span>
+        </div>
+        <span class="ambient__sep"></span>
+        <button class="ambient__btn" data-act="mix" title="分谱、混音与曲库 (M)">
+          <svg viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" stroke="none"/><circle cx="10" cy="8" r="1.4" fill="currentColor" stroke="none"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" stroke="none"/></svg>
+          <span>分谱与曲库</span>
+        </button>
+        <button class="ambient__btn" data-act="transcribe" title="AI 扒谱 (T)">
+          <svg viewBox="0 0 16 16"><path d="M8 2.2v3M8 10.8v3M2.2 8h3M10.8 8h3M4.1 4.1l2 2M9.9 9.9l2 2M11.9 4.1l-2 2M6.1 9.9l-2 2"/></svg>
+          <span>AI 扒谱</span>
+        </button>
+      </div>
+
+      <!-- drawer · parts, mix, soundfont & score library -->
+      <aside class="drawer" id="drawerMix" aria-hidden="true">
+        <div class="drawer__head">
+          <div>
+            <p class="drawer__kicker">Parts · Mixer · Library</p>
+            <h2 class="drawer__title">分谱、音库与曲库</h2>
+          </div>
+          <button class="drawer__close" data-close="mix" aria-label="关闭">✕</button>
+        </div>
+        <div class="drawer__body">
+          <div class="drawer__meta">
+            <span id="mixKey">A major</span><i></i><span id="mixTime">4/4</span><i></i><span id="mixBars">82 小节</span>
+          </div>
+
+          <div class="drawer__section">独立分谱视图</div>
+          <div class="pill-row" id="partViewPills"></div>
+          <label class="toggle-line" id="soloViewWrap" style="display:none">
+            <input type="checkbox" id="soloViewToggle">
+            <span>仅独奏当前分谱（取消则看单谱 + 听全合奏）</span>
+          </label>
+
+          <div class="drawer__section">声部混音与音色</div>
+          <div id="mixerList"></div>
+
+          <div class="drawer__section">开源音库 (SpessaSynth SF2/SF3)</div>
+          <label class="field">
+            <span>当前音库</span>
+            <select id="soundfontSelect">
+              <option value="">内置 WebAudio 合成器</option>
+            </select>
+          </label>
+          <p class="drawer__hint" id="soundfontHint">正在读取本机 /api/soundfonts 目录…</p>
+          <div class="sf-catalog" id="soundfontCatalog"></div>
+
+          <div class="drawer__section">曲库与本地导入</div>
+          <div class="score-list" id="scoreList"></div>
+          <div class="upload-row">
+            <input type="file" id="scoreFileInput" class="file-input-hidden" accept=".musicxml,.xml,.mxl,.mid,.midi">
+            <button class="btn" id="btnUploadScore">导入 MusicXML / MXL / MIDI</button>
+          </div>
+          <p class="drawer__hint" id="uploadHint">也支持直接将 .musicxml / .mxl / .mid 文件拖拽到主画布任意位置。</p>
+        </div>
+      </aside>
+
+      <!-- drawer · OpenAI-compatible AI collaborative dialog & transcription -->
+      <aside class="drawer drawer--ai" id="drawerAi" aria-hidden="true">
+        <div class="drawer__head">
+          <div>
+            <p class="drawer__kicker">OpenAI-Compatible API · 272K Context</p>
+            <h2 class="drawer__title">AI 制谱协作与扒谱</h2>
+          </div>
+          <button class="drawer__close" data-close="ai" aria-label="关闭">✕</button>
+        </div>
+        <div class="drawer__body drawer__body--ai">
+          <div class="provider">
+            <span class="provider__dot" id="providerDot"></span>
+            <div class="provider__info">
+              <p class="provider__name" id="providerName">OpenAI-Compatible API</p>
+              <p class="provider__sub" id="providerSub">检测中…</p>
+            </div>
+          </div>
+
+          <details class="ai-settings" id="aiSettings">
+            <summary>网关、模型与上下文配置（支持热更新）</summary>
+            <div class="ai-settings__body">
+              <label class="field field--stack">
+                <span>API 网关 Base URL</span>
+                <input id="cfgBaseUrl" type="url" placeholder="https://api.openai.com/v1">
+              </label>
+              <label class="field field--stack">
+                <span>API Key（留空则保持当前已存密钥）</span>
+                <input id="cfgApiKey" type="password" placeholder="已配置时无需重复填写" autocomplete="off">
+              </label>
+              <div class="field-grid">
+                <label class="field field--stack">
+                  <span>模型 ID</span>
+                  <input id="cfgModel" type="text" value="gpt-6.3-astra" list="cfgModelList">
+                  <datalist id="cfgModelList"></datalist>
+                </label>
+                <label class="field field--stack">
+                  <span>推理强度</span>
+                  <select id="cfgEffort">
+                    <option value="none">none</option>
+                    <option value="low">low</option>
+                    <option value="medium" selected>medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-grid">
+                <label class="field field--stack">
+                  <span>上下文上限 (tokens)</span>
+                  <input id="cfgContextWindow" type="number" min="8192" max="2000000" step="1000" value="272000">
+                </label>
+                <label class="field field--stack">
+                  <span>自动压缩阈值</span>
+                  <input id="cfgCompactPct" type="number" min="50" max="98" step="1" value="85" title="上下文占用达到该百分比时自动触发压缩">
+                </label>
+              </div>
+              <label class="toggle-line" style="margin:0">
+                <input type="checkbox" id="cfgAutoCompact" checked>
+                <span>接近上下文上限时自动压缩历史对话</span>
+              </label>
+              <div class="drawer__actions" style="margin-top:4px">
+                <button class="btn btn--sm btn--primary" id="btnSaveAiCfg">保存配置</button>
+                <button class="btn btn--sm" id="btnTestAiCfg">连通测试</button>
+              </div>
+              <p class="drawer__hint" id="cfgHint"></p>
+            </div>
+          </details>
+
+          <details class="ai-params" id="aiParams">
+            <summary id="aiParamsSummary">扒谱参数与音频附件（默认：模型自主小节与乐器）</summary>
+            <div class="ai-params__body">
+              <label class="field field--stack field--compact">
+                <span>上传音频或 MIDI（自动 FFmpeg 声学分析）</span>
+                <input id="aiAudioFile" type="file" accept=".mp3,.wav,.flac,.m4a,.ogg,.mp4,.webm,.mid,.midi" style="padding-top:4px">
+              </label>
+
+              <div class="field-grid">
+                <label class="field field--stack field--compact">
+                  <span>执行模式</span>
+                  <select id="aiMode">
+                    <option value="openai">OpenAI 模型扒谱</option>
+                    <option value="dsp_only">纯本地声学初稿 (DSP)</option>
+                  </select>
+                </label>
+                <label class="field field--stack field--compact">
+                  <span>小节建议</span>
+                  <input id="aiBars" type="text" value="" placeholder="模型自主" inputmode="numeric" title="留空或填 auto 由模型根据曲目/音频自主决定小节数">
+                </label>
+              </div>
+
+              <label class="field field--stack field--compact">
+                <span>目标乐器（留空由模型自主选择，可逗号分隔指定）</span>
+                <input id="aiInstruments" type="text" value="" placeholder="模型自主选择（如 piano, violin, cello）">
+              </label>
+            </div>
+          </details>
+
+          <div class="drawer__actions drawer__actions--compact">
+            <button class="btn btn--primary" id="aiStart" title="结合当前对话共识、输入框要求与音频附件开始正式扒谱">开始扒谱</button>
+            <button class="btn" id="aiStop" disabled>中断</button>
+            <button class="btn" id="aiLoadResult" style="display:none">载入画布</button>
+          </div>
+
+          <section class="chat-panel" aria-label="AI 协作对话框">
+            <div class="chat-toolbar">
+              <div class="chat-toolbar__left">
+                <span class="chat-toolbar__title">模型协作对话</span>
+                <span class="chat-ctx-badge" id="chatCtxBadge" title="当前上下文占用 / 272K 上限">0.0K / 272K</span>
+              </div>
+              <div class="chat-toolbar__actions">
+                <button class="btn btn--xs" id="btnCompactCtx" title="将历史对话提炼为结构化音乐共识以释放 272K 上下文空间">压缩上下文</button>
+                <button class="btn btn--xs" id="btnNewChat" title="清空并开启新的 272K 对话会话">新对话</button>
+              </div>
+            </div>
+            <div class="chat-ctx-track" aria-hidden="true">
+              <div class="chat-ctx-fill" id="chatCtxFill"></div>
+            </div>
+
+            <div class="chat-list" id="aiChatList">
+              <div class="chat-empty">
+                <p>在这里直接与模型交流编配方案、调性、乐器分工、段落与踏板细节。</p>
+                <p class="chat-empty__sub">上下文窗口 272K，支持点击「压缩上下文」或输入 <code>/compact</code> 折叠历史；商定后点击上方「开始扒谱」会自动带入全部共识。</p>
+              </div>
+            </div>
+
+            <div class="chat-composer">
+              <textarea id="aiChatInput" rows="2" placeholder="输入需求或与模型讨论细节（Enter 发送，Shift+Enter 换行，/compact 压缩）…"></textarea>
+              <div class="chat-composer__bar">
+                <span class="chat-composer__hint" id="chatComposerHint">对话共识将自动传入扒谱</span>
+                <div class="chat-composer__btns">
+                  <button class="btn btn--sm" id="aiSteerBtn" style="display:none" title="将输入框内容作为纠偏指令修订当前扒谱成品">纠偏重出</button>
+                  <button class="btn btn--sm btn--primary" id="aiChatSend">发送</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <div class="drop-overlay" id="dropOverlay">松开即可导入 MusicXML / MXL / MIDI 乐谱</div>
+      <div class="scrim" id="scrim"></div>
+    </div>
+  </div>
+
+  <script src="/vendor/opensheetmusicdisplay.min.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>
