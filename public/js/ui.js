@@ -94,9 +94,6 @@ const ICON_VOL_OFF = '<path d="M7.5 2.6 4.2 5.4H2v5.2h2.2l3.3 2.8z"/><path d="M1
 
 export function setupUI({ transport, audio, view, meta, activePartSlug = null, onLoadScore }) {
   const $ = (id) => document.getElementById(id);
-  if (webEdition) {
-    $("uploadHint").textContent = "网页版提供示范乐谱。请使用本地版导入和管理自己的曲目。";
-  }
   const showPosition = setupControlHints($("controlHint"));
   const scoreNavigation = setupScoreNavigation({ view, transport, rangeEl: $("scoreRange"), showPosition, fmtTime });
 

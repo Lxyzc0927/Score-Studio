@@ -773,6 +773,7 @@ html[data-edition="web"] :is(#flBridgeCard, #vstHostCard, #btnUploadScore, #btnS
   font-family: var(--panel-font);
 }
 .upload-row .drawer__section { margin: 0; }
+html[data-edition="web"] .upload-row { margin-bottom: 12px; }
 .upload-row .btn { font-family: inherit; height: 32px; padding: 0 14px; }
 #uploadHint { margin: 6px 0 16px; }
 .file-input-hidden {
