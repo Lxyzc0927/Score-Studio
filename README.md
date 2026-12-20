@@ -14,9 +14,17 @@ Astra Score Studio 在本机显示和播放乐谱。你可以跟随五线谱和 
 
 运行 `npm run build:web`，将新生成的 `dist/` 作为 HTTPS 站点根目录。构建脚本只发布示范钢琴谱、前端资源及音色目录。构建时如已安装原版 `FluidR3Mono_GM.sf3`，会校验文件并附带该音库和许可说明。没有音库时，网页使用内置合成器。重新构建前请移走旧的 `dist/`。
 
-网页版可以看谱、播放、定位、循环练习和试奏。导入、删除、下载音库以及连接 FL Studio 和 VST3 需要本地版。请将本地服务保留在回环地址，公网只提供静态文件。
+网页版可以看谱、播放、定位、循环练习和试奏。导入、删除、下载音库以及连接 FL Studio 和 VST3 需要本地版。请将本地工作站的管理接口保留在回环地址。
 
 如已安装 Python 和 `fonttools`，可在发布前运行 `python scripts/subset-web-fonts.py`，仅保留网页和曲谱用到的字形，减少首次加载流量。此步骤只修改构建目录中的字体。
+
+### 可选的云端演奏
+
+按 `S` 打开「音库」，从「云端演奏」选择一组乐器，再点「选择音色」搜索预设。服务器使用已渲染的采样演奏曲谱和键盘输入。首次读取音库和网络传输会增加等待时间。网页仅接收预设名称和演奏音频。浏览器仍然可以录制播放的声音。
+
+运行 `npm ci --prefix server/stage --ignore-scripts` 安装独立服务的依赖。配置 `STAGE_ROOT` 为可读取音库和清单的私有目录，`STAGE_ORIGIN` 为站点的 HTTPS 来源，`STAGE_SOCKET` 为仅供反向代理连接的 Unix 套接字路径。使用 `node server/stage/index.mjs` 启动服务。服务读取 `catalog.json` 和可选的 `catalog-k8.json`，载入每个文件时校验大小与 SHA-256。
+
+使用 `npm run build:web -- --stage` 构建启用云端演奏的页面。同源代理只需转发 `GET /api/stage/catalog` 和 WebSocket 路径 `/api/stage/play`，以及允许同源 WSS 连接。私有音库、原始清单和本机管理接口都应留在网站根目录之外。默认静态构建不依赖此服务。
 
 ## 导入与练习
 

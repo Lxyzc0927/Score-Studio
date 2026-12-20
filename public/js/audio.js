@@ -2,6 +2,7 @@ import { selectVstPreset, sendVstMidi, setVstVolume, vstAllNotesOff } from "./ap
 import { PartEnsemble } from "./ensemble.js";
 import { ScoreMix } from "./score-mix.js";
 import { PartSamples } from "./part-samples.js";
+import { CloudStage } from "./cloud-stage.js";
 
 /**
  * Astra Score Studio — 多乐器真实采样音频引擎（SpessaSynth AudioWorklet SF2/SF3 + 本地无头 VST3/Kontakt 8 + WebAudio 兜底）
@@ -395,6 +396,7 @@ export class AudioEngine {
   resume() {
     const ctx = this.ensure();
     if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (this.cloud || this.pendingCloud) return;
     // 若用户已选定 SoundFont 但尚未在 AudioContext 激活后初始化，立即后台挂载
     if (this.soundFontUrl && !this.isVstSelected() && this.mode !== "soundfont" && !this._sfLoadPromise && !this._vstLoad) {
       this.useSoundFont(this.soundFontUrl).catch(() => {});
@@ -763,7 +765,35 @@ export class AudioEngine {
   /**
    * 加载并热切换本地开源 SoundFont（.sf3 / .sf2）到 SpessaSynth AudioWorklet
    */
+  leaveCloud() {
+    this.pendingCloud?.close();
+    this.cloud?.close();
+    this.pendingCloud = this.cloud = null;
+  }
+
+  async useCloud(value) {
+    this.leaveCloud();
+    const ctx = this.ensure();
+    if (!ctx) throw Error("浏览器音频不可用");
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    const session = this.pendingCloud = new CloudStage(ctx,this.master,value,() => {
+      if (session !== this.cloud) return;
+      this.cloud = null;
+      this.onCloudUnavailable?.();
+    });
+    try {
+      await session.ready;
+      if (session !== this.pendingCloud) return false;
+      this.allNotesOff();
+      this.cloud = session;
+      return true;
+    } finally {
+      if (session === this.pendingCloud) this.pendingCloud = null;
+    }
+  }
+
   async useSoundFont(url) {
+    this.leaveCloud();
     if (url && String(url).startsWith("vst:")) {
       if (!this.vstPresetId.startsWith(url + ":")) throw new Error("请先选择具体音色");
       return Boolean((await this.useVstPreset(url, this.vstPresetId))?.ready);
@@ -850,6 +880,7 @@ export class AudioEngine {
    * 控制真实 MIDI CC64 延音踏板
    */
   setPedal(down, channel = 0) {
+    if (this.cloud) return this.cloud.send(["pedal",0,Boolean(down)]);
     const flag = Boolean(down);
     if (this._pedalState.get(channel) === flag) return;
     this._pedalState.set(channel, flag);
@@ -881,6 +912,7 @@ export class AudioEngine {
     if (this.muted || this.masterVolume <= 0.001) return;
     const ch = this.keyboardIsPercussion ? 9 : this.liveChannel;
     const vel127 = Math.max(1, Math.min(127, Math.round(velocity * 118)));
+    if (this.cloud) return this.cloud.send(["on",1,midi,vel127,0,60000]);
     if (this.ensemble.has(this.ensembleTarget) && !(this.isMidiActive() && this.midiMuteLocal)) {
       this._liveParts.set(midi, this.ensembleTarget);
       this.ensemble.midi(this.ensembleTarget, 0x90, midi & 127, vel127);
@@ -927,6 +959,7 @@ export class AudioEngine {
   }
 
   liveNoteOff(midi) {
+    if (this.cloud) return this.cloud.send(["off",1,midi]);
     if (this._liveParts.has(midi)) {
       this.ensemble.midi(this._liveParts.get(midi), 0x80, midi & 127, 0);
       this._liveParts.delete(midi);
@@ -974,6 +1007,7 @@ export class AudioEngine {
     if (!ctx) return;
     const vol = this.effectiveVolume({ hand, partId });
     if (vol <= 0) return;
+    if (this.cloud) return this.cloud.note(midi,velocity * vol,when - ctx.currentTime,duration);
     const useSoloDrum = this.parts.size <= 1 && this.keyboardIsPercussion;
     const channel = useSoloDrum ? 9 : opts.channel ?? 0;
     // 指定乐段可由独立音色承接一个谱表。用音符所在小节判断，避免预调度跨过小节线时切错音色。
@@ -1173,6 +1207,7 @@ export class AudioEngine {
 
   setLivePedal(down) {
     this.resume();
+    if (this.cloud) return this.cloud.send(["pedal",1,Boolean(down)]);
     if (this.ensemble.has(this.ensembleTarget)) {
       this.ensemble.midi(this.ensembleTarget, 0xb0, 64, down ? 127 : 0);
       return;
@@ -1181,6 +1216,7 @@ export class AudioEngine {
   }
 
   allNotesOff() {
+    this.cloud?.stop();
     this.ensemble.stop();
     this.samples.stop();
     this._liveParts.clear();

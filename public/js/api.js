@@ -7,8 +7,17 @@ import { buildTimingFromMusicXml, sliceMusicXmlIntoSystems } from "./musicxml-cl
 export const DEMO_ID = "five-centimeters-piano";
 export const webEdition = globalThis.document?.documentElement?.dataset.edition === "web";
 
-// 公网站点只读取构建时导出的目录，不连接本地工作站的管理接口。
+// 公网站点仅在部署时启用云端演奏，始终不连接本地工作站的管理接口。
 let webCatalog;
+let cloudCatalog;
+async function readCloudBanks() {
+  if (!webEdition || document.documentElement.dataset.stage !== "1") return [];
+  cloudCatalog ??= fetch("/api/stage/catalog", { signal:AbortSignal.timeout(6000) })
+    .then(res => res.ok ? res.json() : null).catch(() => null);
+  const data = await cloudCatalog;
+  if (!data?.banks?.length) cloudCatalog = null;
+  return data?.banks || [];
+}
 function readWebCatalog() {
   return webCatalog ??= getJson("/catalog.json");
 }
@@ -204,12 +213,19 @@ export async function getInstruments() {
 }
 
 export async function getSoundFonts() {
-  if (webEdition) return (await readWebCatalog())?.soundfonts ?? null;
+  if (webEdition) {
+    const [catalog,cloudBanks] = await Promise.all([readWebCatalog(),readCloudBanks()]);
+    return { ...catalog?.soundfonts, cloudBanks };
+  }
   return getJson("/api/soundfonts", null);
 }
 
 export async function getSoundFontPresets(fileOrUrl = "") {
   let file = String(fileOrUrl || "").trim();
+  if (file.startsWith("cloud:")) {
+    const bank = (await readCloudBanks()).find(b => b.url === file);
+    return bank ? { soundfont:bank, presets:bank.presets } : null;
+  }
   if (file.startsWith("/soundfonts/")) {
     try {
       file = decodeURIComponent(file.slice("/soundfonts/".length));

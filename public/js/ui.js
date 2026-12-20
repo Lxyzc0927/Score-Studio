@@ -541,6 +541,15 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
   let filteredStagePresets = [];
   let focusedStageIdx = -1;
 
+  audio.onCloudUnavailable = () => {
+    transport.pause();
+    selectedStagePresetValue = "";
+    stageNoticeText = "云端连接已结束，已恢复网页音源。点选音色可重新连接。";
+    $("soundfontHint").textContent = stageNoticeText;
+    updateStageInstTrigger(null,"重新选择云端音色");
+    renderStageInstList(stageInstSearch?.value);
+  };
+
   audio.onVstUnavailable = () => {
     selectedStagePresetValue = "";
     stageNoticeText = "本机音源已断开或被其他页面切换，已恢复本地播放。可重新选择音色。";
@@ -629,6 +638,30 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
     if (!preset || (audio.parts.size > 1 && ensemble.busy)) return;
     const target = audio.parts.size > 1 ? audio.parts.get(audio.ensembleTarget) : null;
     const version = ++stageSelectionVersion;
+
+    if (preset.cloud) {
+      const hint = $("soundfontHint");
+      const label = preset.shortLabel;
+      stageNoticeText = hint.textContent = `正在连接「${label}」… 首次加载可能需要一些时间。`;
+      updateStageInstTrigger(null,`载入 ${label}…`);
+      selectedStagePresetValue = "";
+      renderStageInstList(stageInstSearch?.value);
+      try {
+        if (!await audio.useCloud(preset.value) || version !== stageSelectionVersion) return;
+        selectedStagePresetValue = preset.value;
+        stageNoticeText = "";
+        hint.textContent = `「${label}」已连接，键盘和曲谱均由服务器演奏。点击「选择音色」切换预设。`;
+        updateStageInstTrigger(preset);
+        if (transport.playing) transport.syncScheduleHead();
+        if (close) closeStageInstPopover();
+      } catch {
+        if (version !== stageSelectionVersion) return;
+        stageNoticeText = hint.textContent = "云端暂时无法连接，已恢复网页音源。请重新选择音色。";
+        updateStageInstTrigger(null,"重新选择云端音色");
+      }
+      renderStageInstList(stageInstSearch?.value);
+      return;
+    }
 
     // 本机 VST3 / Kontakt 8 音色热切换（免开 FL Studio）
     if (preset.isVst) {
@@ -720,7 +753,8 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
       if (target && !p.isVst && Boolean(p.isPercussion) !== target.isPercussion) return false;
       if (target && p.isVst && !p.ready) return false;
       if (!tokens.length) return true;
-      const code = p.isVst
+      const code = p.cloud ? (p.isPercussion ? "云端 打击乐 drum perc" : "云端")
+        : p.isVst
         ? `${p.badge || "vst"} ${p.library || ""} ${p.ready ? "直出 instant" : "nki nkm nksn"}`
         : p.isPercussion
         ? `drum perc 128 p${p.program}`
@@ -783,7 +817,8 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
         btn.setAttribute("aria-selected", isActive ? "true" : "false");
         btn.dataset.idx = String(myIdx);
 
-        const codeText = item.isVst
+        const codeText = item.cloud ? (item.isPercussion ? "打击乐" : "云端")
+          : item.isVst
           ? item.badge || (item.ready ? "直出" : "VST")
           : item.isPercussion
           ? `DRUM:${String(item.program).padStart(2, "0")}`
@@ -875,6 +910,19 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
     activeBankUrl = String(sfUrl || "");
     const data = await getSoundFontPresets(activeBankUrl);
     if (version !== catalogVersion) return;
+    if (activeBankUrl.startsWith("cloud:")) {
+      activeSfPresets = data?.presets || [];
+      activeSfTitle = data?.soundfont?.name || "云端演奏";
+      if (stageInstSfName) stageInstSfName.textContent = activeSfTitle;
+      if (activeSfPresets.length) await selectStagePreset(activeSfPresets[0],{ close:false });
+      else {
+        audio.leaveCloud();
+        stageNoticeText = $("soundfontHint").textContent = "云端目录暂不可用，请重新选择音库。";
+        updateStageInstTrigger(null,"云端目录暂不可用");
+        renderStageInstList();
+      }
+      return;
+    }
     if (bankChanged || !activeSfPresets.length) stageNoticeText = "";
     if (data && Array.isArray(data.presets) && data.presets.length > 0) {
       activeSfPresets = data.presets;
@@ -922,6 +970,7 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
   }
 
   function syncStageInstrumentToPart(partSlug = null) {
+    if (activeBankUrl.startsWith("cloud:")) return;
     if (audio.parts.size <= 1 && activeBankUrl.startsWith("vst:")) return;
     const parts = currentMeta?.parts || [];
     const targetPart =
@@ -1707,6 +1756,14 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
     const catalog = (data && data.catalog) || [];
 
     sel.innerHTML = "";
+    if (data?.cloudBanks?.length) {
+      const group = document.createElement("optgroup");
+      group.label = "云端演奏";
+      for (const bank of data.cloudBanks) {
+        group.appendChild(new Option(`${bank.name} · ${bank.sizeLabel}`,bank.url));
+      }
+      sel.appendChild(group);
+    }
     if (vstBanks.length) {
       const vg = document.createElement("optgroup");
       vg.label = "本机外接 VST3 音源（免开 FL Studio 直出）";
@@ -1736,7 +1793,9 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
     const activeUrl = activeBankUrl || audio.soundFontUrl || "";
     sel.value = activeUrl;
 
-    if (audio.parts.size > 1) {
+    if (activeUrl.startsWith("cloud:")) {
+      hint.textContent = stageNoticeText || "键盘和曲谱均由服务器演奏。点击「选择音色」搜索或切换预设。";
+    } else if (audio.parts.size > 1) {
       hint.textContent = "在「分谱」中点乐器名选定声部，再点「选择音色」分配预设。";
     } else if (audio.isVstActive()) {
       hint.textContent = "本机 VST3 已就绪，点击「选择音色」可以搜索和切换预设。";
@@ -1794,6 +1853,11 @@ export function setupUI({ transport, audio, view, meta, activePartSlug = null, o
     const url = e.target.value || null;
     const hint = $("soundfontHint");
     stageNoticeText = "";
+    if (url?.startsWith("cloud:")) {
+      hint.textContent = "正在读取云端音色目录…";
+      await refreshSoundFontPresets(url);
+      return;
+    }
     if (!url) {
       await audio.useSoundFont(null);
       await refreshSoundFontPresets("");

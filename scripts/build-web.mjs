@@ -11,7 +11,7 @@ const bank = 'FluidR3Mono_GM.sf3';
 const bankSha256 = 'cfcd66d89e8386823400eca64934b14fbea7bf48ba1f00d21189af1262794ec2';
 
 // 按需复制静态资源，不扫描 data/library、私人音库、截图和本地配置。
-export function buildWeb(out, root = project) {
+export function buildWeb(out, root = project, { stage = false } = {}) {
   const source = path.join(root, 'public');
   const target = name => path.join(out, name);
   const read = name => fs.readFileSync(path.join(source, name), 'utf8');
@@ -67,12 +67,14 @@ export function buildWeb(out, root = project) {
   fs.writeFileSync(target('catalog.json'), JSON.stringify(catalog));
   fs.writeFileSync(target('favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#f9f2ef"/><path d="M5 20h22v7H5z" fill="#282427"/><path d="M18 16V5l8 3v3l-6-2v8a4 3 0 1 1-2-1" fill="#a63f5c"/></svg>');
   fs.writeFileSync(target('index.html'), read('index.html')
-    .replace('<html lang="zh-CN">', '<html lang="zh-CN" data-edition="web">')
+    .replace('<html lang="zh-CN">', stage
+      ? '<html lang="zh-CN" data-edition="web" data-stage="1">'
+      : '<html lang="zh-CN" data-edition="web">')
     .replace('/favicon.ico', '/favicon.svg'));
   return catalog;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const catalog = buildWeb(path.join(project, 'dist'));
+  const catalog = buildWeb(path.join(project, 'dist'),project,{ stage:process.argv.includes("--stage") });
   console.log(`dist/ 已生成，预置曲目 ${catalog.scores.length} 首，SoundFont ${catalog.soundfonts.installed.length} 个。`);
 }
