@@ -1,8 +1,10 @@
 /**
  * 客户端通用 MusicXML 时间轴解析器与自适应单行系统切片器
- * 让任意预置四重奏、独立乐器分谱、本地上传的 .musicxml/.mxl/.mid 以及 AI 扒谱成品，
+ * 让预置曲目、独立乐器分谱和本地上传的 .musicxml/.mxl/.mid 文件，
  * 无需预先构建 timing.json / systems/ 即可在 1:1 单行翻页画布上精准同步播放与高亮。
  */
+
+import { notePerformance, pairNoteSlides } from "./note-performance.js";
 
 const STEP_TO_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const DYN_VEL = {
@@ -139,6 +141,7 @@ export function buildTimingFromMusicXml(xmlText, meta = {}) {
 
       let cursorDiv = 0;
       let lastNoteStartDiv = 0;
+      const slideEvents = mEl.querySelector("slide") ? [] : null;
 
       for (const child of mEl.children) {
         const tag = child.tagName.toLowerCase();
@@ -161,12 +164,12 @@ export function buildTimingFromMusicXml(xmlText, meta = {}) {
               if (pedalDownAt == null) pedalDownAt = tSec;
             } else if (pType === "stop") {
               if (pedalDownAt != null) {
-                pedalSpans.push({ start: pedalDownAt, end: tSec });
+                pedalSpans.push({ start: pedalDownAt, end: tSec, partId: pInfo.id, channel: pInfo.channel });
                 pedalDownAt = null;
               }
             } else if (pType === "change") {
               if (pedalDownAt != null) {
-                pedalSpans.push({ start: pedalDownAt, end: Math.max(pedalDownAt, tSec - 0.03) });
+                pedalSpans.push({ start: pedalDownAt, end: Math.max(pedalDownAt, tSec - 0.03), partId: pInfo.id, channel: pInfo.channel });
               }
               pedalDownAt = tSec;
             }
@@ -209,10 +212,16 @@ export function buildTimingFromMusicXml(xmlText, meta = {}) {
           const tieStart = ties.includes("start");
           const tieStop = ties.includes("stop");
           const tieKey = `${partId}:${voice}:${midi}`;
+          const { attack, release, velocity } = notePerformance({
+            attack: child.getAttribute("attack"),
+            release: child.getAttribute("release"),
+            dynamics: child.getAttribute("dynamics"),
+          }, divisions);
 
           if (tieStop && openTies.has(tieKey)) {
             const prev = openTies.get(tieKey);
             prev.d = Number((prev.d + durBeats).toFixed(4));
+            if (!tieStart && release) prev.release = release;
             if (!tieStart) openTies.delete(tieKey);
           } else {
             const noteRec = {
@@ -221,22 +230,37 @@ export function buildTimingFromMusicXml(xmlText, meta = {}) {
               d: durBeats,
               p: midi,
               h: hand,
-              v: curVel,
+              v: velocity == null ? curVel : velocity / 127,
               partId: pInfo.id,
               partSlug: pInfo.slug,
               channel: pInfo.channel,
               program: pInfo.gmProgram,
               color: isSinglePart ? null : pInfo.color,
             };
+            const instrumentId = child.querySelector(":scope > instrument")?.getAttribute("id")?.trim();
+            if (instrumentId) noteRec.instrumentId = instrumentId;
+            if (attack) noteRec.attack = attack;
+            if (!tieStart && release) noteRec.release = release;
             notes.push(noteRec);
+            if (slideEvents) {
+              const slide = child.querySelector("notations > slide");
+              slideEvents.push({
+                note: noteRec, voice, pitch: midi, start: beat,
+                get end() { return beat + noteRec.d; },
+                edge: slide?.getAttribute("type"),
+                number: slide?.getAttribute("number"),
+                vibrato: child.querySelector('other-play[type="vibrato"]')?.textContent.trim() === "light",
+              });
+            }
             if (tieStart) openTies.set(tieKey, noteRec);
           }
         }
       }
+      if (slideEvents && !pInfo.isPercussion) pairNoteSlides(slideEvents, 1, measureBpm[mIdx]);
     });
 
     if (pedalDownAt != null) {
-      pedalSpans.push({ start: pedalDownAt, end: total });
+      pedalSpans.push({ start: pedalDownAt, end: total, partId: pInfo.id, channel: pInfo.channel });
     }
   });
 

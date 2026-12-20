@@ -15,21 +15,19 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 4173);
 
 app.server.listen(PORT, HOST, () => {
-  const pubCfg = app.configStore.getPublicConfig();
   const sfCount = app.soundFontManager.scanInstalled().length;
   const scoreCount = app.libraryStore.listScores().length;
   console.log(`Astra Score Studio → http://${HOST}:${PORT}`);
-  console.log(
-    `  AI Provider : OpenAI-Compatible (${pubCfg.baseUrl}) | model=${pubCfg.model} | effort=${pubCfg.reasoningEffort} | mode=${pubCfg.apiMode}`
-  );
   console.log(`  Local Assets: ${scoreCount} scores | ${sfCount} soundfonts`);
 });
 
 process.on('SIGINT', () => {
+  app.vstBridge?.shutdown?.();
   app.server.closeAllConnections?.();
   app.server.close(() => process.exit(0));
 });
 process.on('SIGTERM', () => {
+  app.vstBridge?.shutdown?.();
   app.server.closeAllConnections?.();
   app.server.close(() => process.exit(0));
 });

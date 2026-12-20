@@ -1,11 +1,17 @@
 /**
- * Astra Score Studio — 前端全量 REST & SSE 客户端
- * 对接本地 Node.js 后端（曲库/独立分谱、上传转换、开源音库下载、OpenAI 兼容 API 配置/测试/扒谱流）
+ * Astra Score Studio — 乐谱、曲库、音色库与本机音源接口
  */
 
 import { buildTimingFromMusicXml, sliceMusicXmlIntoSystems } from "./musicxml-client.js";
 
 export const DEMO_ID = "five-centimeters-piano";
+export const webEdition = globalThis.document?.documentElement?.dataset.edition === "web";
+
+// 公网站点只读取构建时导出的目录，不连接本地工作站的管理接口。
+let webCatalog;
+function readWebCatalog() {
+  return webCatalog ??= getJson("/catalog.json");
+}
 
 const FALLBACK_META = {
   id: DEMO_ID,
@@ -85,19 +91,15 @@ export function buildEmptyBundle() {
 }
 
 export async function getScoreLibrary() {
-  const data = await getJson("/api/scores", null);
+  const data = webEdition ? await readWebCatalog() : await getJson("/api/scores", null);
   if (data && Array.isArray(data.scores)) {
     return {
       scores: data.scores,
-      hiddenPresetsCount: Number(data.hiddenPresetsCount || 0),
-      hiddenPresets: Array.isArray(data.hiddenPresets) ? data.hiddenPresets : [],
-      fromBackend: true,
+      fromBackend: !webEdition,
     };
   }
   return {
     scores: [FALLBACK_META],
-    hiddenPresetsCount: 0,
-    hiddenPresets: [],
     fromBackend: false,
   };
 }
@@ -113,17 +115,6 @@ export async function deleteScore(scoreId) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `删除曲目失败 (${res.status})`);
-  return data;
-}
-
-export async function restorePresetScores(id = null) {
-  const res = await fetch("/api/scores/restore-presets", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(id ? { id } : {}),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `恢复预置曲目失败 (${res.status})`);
   return data;
 }
 
@@ -150,9 +141,10 @@ export async function loadScoreBundle(scoreId = DEMO_ID, partSlug = null) {
   const activePart = partSlug ? (meta.parts || []).find((p) => p.slug === partSlug) : null;
   const viewXmlUrl = activePart && activePart.scoreUrl ? activePart.scoreUrl : fullXmlUrl;
 
-  // 若加载的是默认 82 小节钢琴示范曲且查看总谱/钢琴，直接复用预构建的 24 行出版级系统与精确时间轴
-  const usePrebuiltDemo = meta.id === DEMO_ID && (!partSlug || partSlug === "piano");
-  if (usePrebuiltDemo) {
+  // 独奏曲可随曲库包提供原谱分行和演奏时间轴。缺少任一行时回退到完整谱面。
+  const usePrebuilt = (meta.id === DEMO_ID && (!partSlug || partSlug === "piano")) ||
+    (meta.prebuiltSystems === true && meta.timingUrl && meta.parts?.length === 1 && (!partSlug || activePart));
+  if (usePrebuilt) {
     const [xml, timing, manifest] = await Promise.all([
       getText(fullXmlUrl, ""),
       getJson(`${base}/timing.json`, null),
@@ -163,7 +155,7 @@ export async function loadScoreBundle(scoreId = DEMO_ID, partSlug = null) {
       const systems = manifest.systems
         .map((s, i) => ({ start: s.start, end: s.end, xml: docs[i] }))
         .filter((s) => s.xml);
-      if (systems.length > 0) {
+      if (systems.length > 0 && systems.length === manifest.systems.length) {
         return {
           meta,
           xml,
@@ -176,7 +168,7 @@ export async function loadScoreBundle(scoreId = DEMO_ID, partSlug = null) {
     }
   }
 
-  // 通用路径：适用于室内乐四重奏（总谱或独立单乐器分谱）、上传乐谱及 AI 扒谱成品
+  // 通用路径适用于预置合奏曲目以及用户导入的乐谱。
   const [fullXml, viewXml] = await Promise.all([
     getText(fullXmlUrl, ""),
     viewXmlUrl === fullXmlUrl ? Promise.resolve(null) : getText(viewXmlUrl, ""),
@@ -206,45 +198,31 @@ export async function loadDemoBundle() {
   return loadScoreBundle(DEMO_ID, null);
 }
 
-export async function getHealth(probe = false) {
-  return getJson(`/api/health?probe=${probe ? 1 : 0}`, null);
-}
-
-export async function getAiConfig() {
-  return getJson("/api/ai/config", null);
-}
-
-export async function updateAiConfig(patch) {
-  const res = await fetch("/api/ai/config", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `保存配置失败 (${res.status})`);
-  return data;
-}
-
-export async function testAiConnection(overrides = {}) {
-  const res = await fetch("/api/ai/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(overrides),
-  });
-  return res.json().catch(() => ({ ok: false, error: "无法连接本地后端" }));
-}
-
-export async function listAiModels() {
-  return getJson("/api/ai/models", null);
-}
-
 export async function getInstruments() {
-  const data = await getJson("/api/instruments", null);
+  const data = webEdition ? await readWebCatalog() : await getJson("/api/instruments", null);
   return data && Array.isArray(data.instruments) ? data.instruments : [];
 }
 
 export async function getSoundFonts() {
+  if (webEdition) return (await readWebCatalog())?.soundfonts ?? null;
   return getJson("/api/soundfonts", null);
+}
+
+export async function getSoundFontPresets(fileOrUrl = "") {
+  let file = String(fileOrUrl || "").trim();
+  if (file.startsWith("/soundfonts/")) {
+    try {
+      file = decodeURIComponent(file.slice("/soundfonts/".length));
+    } catch {
+      file = file.slice("/soundfonts/".length);
+    }
+  }
+  if (webEdition) {
+    const catalog = await readWebCatalog();
+    return file ? catalog?.presets?.[file] : catalog?.synth;
+  }
+  const qs = file ? `?file=${encodeURIComponent(file)}` : "";
+  return getJson(`/api/soundfonts/presets${qs}`, null);
 }
 
 export async function downloadSoundFont(id) {
@@ -258,34 +236,111 @@ export async function downloadSoundFont(id) {
   return data;
 }
 
-export async function startTranscribe(payload) {
-  const isFormData = payload instanceof FormData;
-  const res = await fetch("/api/transcribe", {
-    method: "POST",
-    headers: isFormData ? undefined : { "Content-Type": "application/json" },
-    body: isFormData ? payload : JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `扒谱任务创建失败 (${res.status})`);
-  return data;
+export async function getFlStudioStatus() {
+  if (webEdition) return null;
+  return getJson("/api/fl-studio/status", null);
 }
 
-export async function steerTranscribe(jobId, prompt) {
-  const res = await fetch(`/api/transcribe/${encodeURIComponent(jobId)}/steer`, {
+export async function syncFlStudioSoundFont() {
+  const res = await fetch("/api/fl-studio/sync-soundfont", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({}),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `纠偏请求失败 (${res.status})`);
+  if (!res.ok) throw new Error(data.error || `FL Studio 音库同步失败 (${res.status})`);
   return data;
 }
 
-export async function interruptTranscribe(jobId) {
-  const res = await fetch(`/api/transcribe/${encodeURIComponent(jobId)}/interrupt`, {
+export async function launchFlStudio() {
+  const res = await fetch("/api/fl-studio/launch", {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
   });
-  return res.json().catch(() => ({}));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `启动 FL Studio 失败 (${res.status})`);
+  return data;
+}
+
+export async function openScoreInFlStudio(scoreId) {
+  const res = await fetch("/api/fl-studio/open-score", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `打开 FL Studio 失败 (${res.status})`);
+  return data;
+}
+
+// ---------- 本地无头 VST3 / Kontakt 8 直出宿主（免开 FL Studio） ----------
+export async function getVstStatus() {
+  if (webEdition) return null;
+  return getJson("/api/vst/status", null);
+}
+
+export async function selectVstPreset({ bankId, presetId = "" } = {}) {
+  const res = await fetch("/api/vst/select", {
+    method: "POST",
+    // 包含宿主启动、Kontakt 载入和音量同步的时间。
+    signal: AbortSignal.timeout(150_000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bankId, presetId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `加载本地 VST3 音色失败 (${res.status})`);
+  return data;
+}
+
+export async function sendVstMidi(events, collapseChannel = true, presetId) {
+  if (!Array.isArray(events) || !events.length) return false;
+  try {
+    const res = await fetch("/api/vst/midi", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ events, collapseChannel, presetId }),
+      keepalive: true,
+    });
+    return res.ok && (await res.json()).ok === true;
+  } catch {
+    return false;
+  }
+}
+
+export function vstAllNotesOff() {
+  if (webEdition) return;
+  fetch("/api/vst/all-notes-off", { method: "POST" }).catch(() => {});
+}
+
+export function setVstVolume(gain) {
+  fetch("/api/vst/volume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ gain }),
+  }).catch(() => {});
+}
+
+export async function openVstEditor({ pluginId = "kontakt8", presetName = "" } = {}) {
+  const res = await fetch("/api/vst/open-editor", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pluginId, presetName }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `打开 VST3 插件窗口失败 (${res.status})`);
+  return data;
+}
+
+export async function testVstNote({ midi = 60, vel = 108, chord = true } = {}) {
+  const res = await fetch("/api/vst/test-note", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ midi, vel, chord }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `VST3 试音失败 (${res.status})`);
+  return data;
 }
 
 export async function uploadScoreFile(file, meta = {}) {
@@ -296,159 +351,4 @@ export async function uploadScoreFile(file, meta = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `上传失败 (${res.status})`);
   return data;
-}
-
-export function subscribeTranscribe(jobId, onEvent) {
-  const es = new EventSource(`/api/transcribe/${encodeURIComponent(jobId)}/stream`);
-  const types = ["status", "log", "delta", "reasoning", "artifact", "done", "error", "snapshot"];
-  for (const type of types) {
-    es.addEventListener(type, (ev) => {
-      try {
-        onEvent({ type, data: JSON.parse(ev.data) });
-      } catch {
-        /* ignore malformed frame */
-      }
-    });
-  }
-  es.onerror = () => onEvent({ type: "transport-error", data: {} });
-  return () => es.close();
-}
-
-// ---------- AI 协作对话（272K 上下文 + 流式 SSE + 上下文压缩） ----------
-export async function listChatSessions() {
-  const data = await getJson("/api/ai/chat", null);
-  return data && Array.isArray(data.sessions) ? data.sessions : [];
-}
-
-export async function createChatSession(options = {}) {
-  const res = await fetch("/api/ai/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(options),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `创建对话会话失败 (${res.status})`);
-  return data.session;
-}
-
-export async function getChatSession(sessionId) {
-  const data = await getJson(`/api/ai/chat/${encodeURIComponent(sessionId)}`, null);
-  return data && data.session ? data.session : null;
-}
-
-export async function deleteChatSession(sessionId) {
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
-  return res.json().catch(() => ({ ok: false }));
-}
-
-export async function compactChatSession(sessionId, options = {}) {
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/compact`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(options),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `压缩上下文失败 (${res.status})`);
-  return data;
-}
-
-export async function stopChatSession(sessionId) {
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/stop`, { method: "POST" });
-  return res.json().catch(() => ({ ok: false }));
-}
-
-export async function uploadChatAttachment(sessionId, file) {
-  const fd = new FormData();
-  fd.append("file", file);
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/attachment`, {
-    method: "POST",
-    body: fd,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `音频解析失败 (${res.status})`);
-  return data;
-}
-
-export async function removeChatAttachment(sessionId) {
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/attachment`, {
-    method: "DELETE",
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `移除附件失败 (${res.status})`);
-  return data;
-}
-
-export async function streamChatMessage(sessionId, payload, onEvent, signal = null) {
-  const res = await fetch(`/api/ai/chat/${encodeURIComponent(sessionId)}/messages`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(payload),
-    signal: signal || undefined,
-  });
-
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `发送对话失败 (${res.status})`);
-  }
-  if (!res.body) throw new Error("对话响应流为空");
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buf = "";
-  let curEvent = "message";
-  let dataLines = [];
-
-  const flush = () => {
-    if (!dataLines.length) {
-      curEvent = "message";
-      return;
-    }
-    const raw = dataLines.join("\n");
-    let parsed = raw;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      /* keep raw string */
-    }
-    const evType = curEvent;
-    curEvent = "message";
-    dataLines = [];
-    onEvent?.({ type: evType, data: parsed });
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-
-    let nl;
-    while ((nl = buf.indexOf("\n")) !== -1) {
-      const line = buf.slice(0, nl).replace(/\r$/, "");
-      buf = buf.slice(nl + 1);
-      if (line === "") {
-        flush();
-        continue;
-      }
-      if (line.startsWith(":")) continue;
-      if (line.startsWith("event:")) curEvent = line.slice(6).trim();
-      else if (line.startsWith("data:")) {
-        const piece = line.slice(5);
-        dataLines.push(piece.startsWith(" ") ? piece.slice(1) : piece);
-      }
-    }
-  }
-  buf += decoder.decode();
-  if (buf.trim()) {
-    for (const line of buf.split(/\r?\n/)) {
-      if (line.startsWith("event:")) curEvent = line.slice(6).trim();
-      else if (line.startsWith("data:")) {
-        const piece = line.slice(5);
-        dataLines.push(piece.startsWith(" ") ? piece.slice(1) : piece);
-      }
-    }
-  }
-  flush();
 }

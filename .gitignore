@@ -2,6 +2,9 @@
 node_modules/
 vendor_dl/
 .claude/
+__pycache__/
+*.py[cod]
+dist/
 
 # 敏感配置与密钥（严禁提交）
 .env
@@ -9,7 +12,7 @@ vendor_dl/
 !.env.example
 data/
 
-# 大体积开源音色库（克隆后可在页面「分谱与曲库 -> 开源音库」一键下载）
+# 大体积开源音色库（克隆后可在「音库」面板下载）
 soundfonts/*.sf2
 soundfonts/*.sf3
 soundfonts/*.SF2

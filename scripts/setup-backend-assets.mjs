@@ -1,5 +1,5 @@
 /**
- * 后端本地资产准备脚本：
+ * 后端本地资产准备脚本
  * 1. 下载并校验默认开源多乐器音库 FluidR3Mono_GM.sf3 (MIT, 13.89 MB) 到 soundfonts/
  * 2. 将 spessasynth_lib@4.4.13 与 @tonejs/midi@2.0.28 本地化到 public/vendor/（完全离线可用，不修改现有 package.json 或 OSMD）
  * 3. 生成 UTF-8 with BOM 编码的 Windows 一键启动脚本 start.ps1（优先全屏/最大化拉起 Microsoft Edge Beta）
@@ -20,7 +20,7 @@ async function ensureDefaultSoundFont() {
   console.log('[1/3] 正在检查/下载默认开源音库 FluidR3Mono_GM.sf3 ...');
   const res = await sfMgr.downloadFromCatalog('fluidr3-mono-gm', { timeoutMs: 80_000 });
   console.log(
-    `      完成：${res.item.fileName} (${res.item.sizeLabel}, alreadyInstalled=${res.alreadyInstalled})`
+    `      已准备 ${res.item.fileName} (${res.item.sizeLabel}, alreadyInstalled=${res.alreadyInstalled})`
   );
 }
 
@@ -100,7 +100,7 @@ async function vendorFrontendAudioPackages() {
     }
 
     console.log(
-      `      完成：spessasynth_lib/index.js (${fs.statSync(bundleOut).size} bytes), spessasynth_processor.min.js (${fs.statSync(path.join(spessaDst, 'spessasynth_processor.min.js')).size} bytes), tonejs-midi.js (${fs.statSync(midiDst).size} bytes)`
+      `      已准备 spessasynth_lib/index.js (${fs.statSync(bundleOut).size} bytes), spessasynth_processor.min.js (${fs.statSync(path.join(spessaDst, 'spessasynth_processor.min.js')).size} bytes), tonejs-midi.js (${fs.statSync(midiDst).size} bytes)`
     );
   } finally {
     try {
@@ -137,7 +137,7 @@ if ($existing) {
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 300
         try {
-            $resp = Invoke-RestMethod -Uri "$Url/api/health?probe=0" -TimeoutSec 2
+            $resp = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 2
             if ($resp.ok) {
                 $ready = $true
                 break
@@ -149,23 +149,23 @@ if ($existing) {
     if (-not $ready) {
         Write-Warning "后端服务未能及时就绪，请检查控制台日志。"
     } else {
-        Write-Host "后端服务已就绪：$Url" -ForegroundColor Green
+        Write-Host "后端服务已就绪 ($Url)" -ForegroundColor Green
     }
 }
 
 # 优先使用 Microsoft Edge Beta 打开（支持最大化启动）
 $edgeBetaCandidates = @(
-    "$env:ProgramFiles(x86)\\Microsoft\\Edge Beta\\Application\\msedge.exe",
+    "\${env:ProgramFiles(x86)}\\Microsoft\\Edge Beta\\Application\\msedge.exe",
     "$env:ProgramFiles\\Microsoft\\Edge Beta\\Application\\msedge.exe",
     "$env:LocalAppData\\Microsoft\\Edge Beta\\Application\\msedge.exe"
 )
 $edgeBeta = $edgeBetaCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($edgeBeta) {
-    Write-Host "使用 Microsoft Edge Beta 打开：$Url" -ForegroundColor Green
+    Write-Host "使用 Microsoft Edge Beta 打开 $Url" -ForegroundColor Green
     Start-Process -FilePath $edgeBeta -ArgumentList '--start-maximized', $Url
 } else {
-    Write-Host "未检测到 Edge Beta，使用系统默认浏览器打开：$Url" -ForegroundColor Yellow
+    Write-Host "未检测到 Edge Beta，使用系统默认浏览器打开 $Url" -ForegroundColor Yellow
     Start-Process $Url
 }
 
@@ -179,7 +179,7 @@ if ($serverProc) {
   const bom = Buffer.from([0xef, 0xbb, 0xbf]);
   const body = Buffer.from(scriptContent.replace(/\r?\n/g, '\r\n'), 'utf8');
   fs.writeFileSync(path.join(ROOT_DIR, 'start.ps1'), Buffer.concat([bom, body]));
-  console.log('      完成：start.ps1 (UTF-8 with BOM)');
+  console.log('      已准备 start.ps1 (UTF-8 with BOM)');
 }
 
 await ensureDefaultSoundFont();

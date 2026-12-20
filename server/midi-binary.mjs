@@ -78,6 +78,7 @@ export function parseMidiBuffer(input) {
     const rawNotes = [];
     const openNotes = new Map(); // `${ch}:${pitch}` -> stack of { startTick, velocity, channel, midi }
     const controlChanges = [];
+    const pitchBends = [];
     const programChanges = [];
     const channelsUsed = new Set();
 
@@ -171,6 +172,9 @@ export function parseMidiBuffer(input) {
         if (eventType === 0xb0) {
           channelsUsed.add(channel);
           controlChanges.push({ tick, channel, controller: d1, value: d2 });
+        } else if (eventType === 0xe0) {
+          channelsUsed.add(channel);
+          pitchBends.push({ tick, channel, value: (d2 << 7) | d1 });
         }
       } else if (eventType === 0xc0 || eventType === 0xd0) {
         if (pos >= chunkEnd) break;
@@ -204,6 +208,7 @@ export function parseMidiBuffer(input) {
       program: programChanges[0]?.program ?? 0,
       programChanges,
       controlChanges,
+      pitchBends,
       notes: rawNotes
     });
 
@@ -237,6 +242,7 @@ export function parseMidiBuffer(input) {
     for (const cc of tr.controlChanges) {
       cc.time = tickToSeconds(cc.tick);
     }
+    for (const bend of tr.pitchBends) bend.time = tickToSeconds(bend.tick);
   }
 
   return {
@@ -368,6 +374,15 @@ export function encodeMidiBuffer(spec) {
       });
     }
 
+    // 在同拍的新起音之前先设置弯音，释放后回到中心，防止下一句跑调。
+    for (const bend of tr.pitchBends || []) {
+      const value = Math.min(16383, Math.max(0, Math.round(bend.value)));
+      events.push({
+        tick: Math.max(0, Math.round(bend.tick)),
+        order: 5.5,
+        bytes: [0xe0 | ch, value & 127, (value >> 7) & 127]
+      });
+    }
     for (const note of tr.notes || []) {
       const midi = Math.max(0, Math.min(127, Math.round(note.midi)));
       const startTick = Math.max(0, Math.round(note.startTick));

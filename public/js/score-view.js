@@ -14,7 +14,9 @@ const HAND_COLOR = { 1: "#b93b5d", 2: "#0a7883" };
 export class ScoreView {
   constructor({ sheet, tint, cursor, numberEl }) {
     this.sheet = sheet;
+    this.viewport = sheet?.parentElement || null;
     this.tint = tint;
+    this.overlay = tint?.parentElement || null;
     this.cursorEl = cursor;
     this.numberEl = numberEl;
     this.systems = [];
@@ -32,6 +34,12 @@ export class ScoreView {
   clear() {
     this.resetPainted();
     this.sheet.innerHTML = "";
+    this.sheet.style.height = "";
+    if (this.overlay) this.overlay.style.height = "";
+    if (this.viewport) {
+      this.viewport.classList.remove("is-scrollable", "is-seekable");
+      this.viewport.scrollTop = 0;
+    }
     this.systems = [];
     this.measureSystem.clear();
     this.measureGeo.clear();
@@ -77,6 +85,8 @@ export class ScoreView {
         drawingParameters: "compacttight",
       });
 
+      // OSMD 在载入时就会合并连续休止小节。保留每一小节，红线才能定位到休止段。
+      osmd.rules.RenderMultipleRestMeasures = false;
       await osmd.load(def.xml);
       const countInSystem = Math.max(1, def.end - def.start + 1);
       this.applyRules(osmd, countInSystem, isMultiPart);
@@ -86,12 +96,12 @@ export class ScoreView {
       for (const z of zoomCandidates) {
         osmd.Zoom = z;
         osmd.render();
-        const lineIds = new Set();
-        div.querySelectorAll(".osmd-staffline").forEach((g) => {
-          const m = /^osmd-staffline(\d+)-/.exec(g.id || "");
-          if (m) lineIds.add(Number(m[1]));
-        });
-        if (lineIds.size <= 1) break;
+        if (this.hasMultipleLines(div)) continue;
+        if (!this.hasOverflowingNote(div)) break;
+        // 密集的小节首次排版偶尔会把最后的休止符挤出小节线，导致红线在末拍回退。
+        // 先用已测得的字形宽度重新排同一行，仍然越界才缩小。
+        osmd.render();
+        if (!this.hasMultipleLines(div) && !this.hasOverflowingNote(div)) break;
       }
 
       const svg = div.querySelector("svg");
@@ -105,8 +115,35 @@ export class ScoreView {
       if (onProgress) onProgress(i + 1, defs.length);
     }
 
-    for (const sys of this.systems) sys.div.style.visibility = "hidden";
-    if (this.systems.length > 0) this.activate(0);
+    for (const sys of this.systems) {
+      sys.div.style.visibility = "hidden";
+      sys.div.style.display = "none";
+    }
+    if (this.systems.length > 0) {
+      this.activate(0);
+      this.viewport?.classList.add("is-seekable");
+    }
+  }
+
+  hasMultipleLines(div) {
+    const lineIds = new Set();
+    for (const staff of div.querySelectorAll(".osmd-staffline")) {
+      const match = /^osmd-staffline(\d+)-/.exec(staff.id);
+      if (match) lineIds.add(match[1]);
+      if (lineIds.size > 1) return true;
+    }
+    return false;
+  }
+
+  hasOverflowingNote(div) {
+    for (const measure of div.querySelectorAll(".vf-measure")) {
+      const stave = measure.querySelector(".vf-stave")?.getBBox();
+      const heads = measure.querySelectorAll(".vf-notehead");
+      if (!stave || !heads.length) continue;
+      const head = heads[heads.length - 1].getBBox();
+      if (head.x + head.width / 2 >= stave.x + stave.width) return true;
+    }
+    return false;
   }
 
   applyRules(osmd, measuresInSystem = 4, isMultiPart = false) {
@@ -316,7 +353,11 @@ export class ScoreView {
     if (contentH > maxAvailH || isMultiPart) {
       sys.scale = contentH > maxAvailH ? Math.max(0.54, maxAvailH / contentH) : 1;
       const scaledH = contentH * sys.scale;
-      sys.offsetY = (LAYER_H - scaledH) / 2 - sys.top * sys.scale;
+      sys.scrollable = scaledH > LAYER_H - 4;
+      sys.viewH = sys.scrollable ? Math.ceil(scaledH + 20) : LAYER_H;
+      sys.offsetY = sys.scrollable
+        ? 10 - sys.top * sys.scale
+        : (LAYER_H - scaledH) / 2 - sys.top * sys.scale;
       const contentW = Number.isFinite(sys.right) && Number.isFinite(sys.left) ? sys.right - sys.left : CONTENT_W;
       const scaledW = contentW * sys.scale;
       sys.offsetX = sys.scale < 0.999 ? Math.max(0, (CONTENT_W - scaledW) / 2 - (Number.isFinite(sys.left) ? sys.left * sys.scale : 0)) : 0;
@@ -518,6 +559,7 @@ export class ScoreView {
       const restBeatXs = new Map();
       let measureBeats = 4;
       for (const gm of list[local] || []) {
+        if (!gm) continue;
         const durObj = gm.parentSourceMeasure && gm.parentSourceMeasure.Duration;
         if (durObj) {
           const durVal = durObj.RealValue !== undefined ? durObj.RealValue : durObj.realValue;
@@ -589,9 +631,21 @@ export class ScoreView {
     const next = this.systems[si];
     if (!next) return;
     const prev = this.systems[this.currentSi];
-    if (prev) prev.div.style.visibility = "hidden";
+    if (prev) {
+      prev.div.style.visibility = "hidden";
+      prev.div.style.display = "none";
+    }
+    next.div.style.display = "block";
     next.div.style.visibility = "visible";
     this.currentSi = si;
+    const isScroll = Boolean(next.scrollable);
+    if (this.viewport) {
+      this.viewport.classList.toggle("is-scrollable", isScroll);
+      // 总谱翻行后继续查看刚才的声部，换曲或进出分谱时回到顶部。
+      if (!isScroll || !prev?.scrollable) this.viewport.scrollTop = 0;
+    }
+    this.sheet.style.height = isScroll ? `${next.viewH}px` : "";
+    if (this.overlay) this.overlay.style.height = isScroll ? `${next.viewH}px` : "";
 
     const first = next.firstMeasure;
     if (first != null && first > 0 && this.measureGeo.has(first)) {
@@ -622,8 +676,9 @@ export class ScoreView {
     const s = sys.scale;
     const staffH = Math.max(40, sys.staffBottom - sys.staffTop);
     const padY = staffH < 80 ? 22 : 20;
+    const maxH = sys.viewH || LAYER_H;
     const top = Math.max(0, (sys.staffTop - padY) * s + sys.offsetY);
-    const height = Math.min(LAYER_H - top, (staffH + padY * 2) * s);
+    const height = Math.min(maxH - top, (staffH + padY * 2) * s);
     this.tint.style.left = `${(sys.offsetX + geo.left * s + 3).toFixed(2)}px`;
     this.tint.style.top = `${top.toFixed(2)}px`;
     this.tint.style.width = `${Math.max(0, (geo.right - geo.left) * s - 4).toFixed(2)}px`;
@@ -647,6 +702,37 @@ export class ScoreView {
     return Math.max(...pts.map((p) => p.x));
   }
 
+  // 与 cursorX 共用实际排版坐标，避免按小节宽度均分时错过密集音符和谱号后的首拍。
+  positionAtX(si, sheetX) {
+    const sys = this.systems[si];
+    if (!sys || !Number.isFinite(sheetX)) return null;
+    const x = (sheetX - sys.offsetX) / sys.scale;
+    let geo = null;
+    for (const bar of sys.measures.values()) {
+      if (bar.left <= x && (!geo || bar.left > geo.left)) geo = bar;
+    }
+    geo ??= sys.measures.get(sys.firstMeasure);
+    if (!geo) return null;
+    const mi = geo.mi;
+    const pts = this.beats.get(mi);
+    if (!pts?.length || x <= pts[0].x) return { mi, beat: 0 };
+
+    // 符头附近吸附到准确起音，其余位置可连续拖动。小节末的辅助坐标不参与吸附。
+    let nearest = pts[0];
+    for (let i = 1; i < pts.length - 1; i++) {
+      if (Math.abs(pts[i].x - x) < Math.abs(nearest.x - x)) nearest = pts[i];
+    }
+    if (Math.abs(nearest.x - x) * sys.scale <= 6) return { mi, beat: nearest.beat };
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if (x <= b.x && b.x > a.x) {
+        const f = (x - a.x) / (b.x - a.x);
+        return { mi, beat: a.beat + f * (b.beat - a.beat) };
+      }
+    }
+    return { mi, beat: pts.at(-1).beat };
+  }
+
   setCursor(mi, beat) {
     const geo = this.measureGeo.get(mi);
     const sys = geo ? this.systems[geo.si] : null;
@@ -658,8 +744,9 @@ export class ScoreView {
     const s = sys.scale;
     const staffH = Math.max(40, sys.staffBottom - sys.staffTop);
     const padY = staffH < 80 ? 32 : 33;
+    const maxH = sys.viewH || LAYER_H;
     const top = Math.max(2, (sys.staffTop - padY) * s + sys.offsetY);
-    const height = Math.min(LAYER_H - top - 2, (staffH + padY * 2) * s);
+    const height = Math.min(maxH - top - 2, (staffH + padY * 2) * s);
     const x = sys.offsetX + this.cursorX(mi, beat) * s;
     this.cursorEl.style.left = `${x.toFixed(2)}px`;
     this.cursorEl.style.top = `${top.toFixed(2)}px`;

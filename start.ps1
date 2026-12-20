@@ -22,7 +22,7 @@ if ($existing) {
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 300
         try {
-            $resp = Invoke-RestMethod -Uri "$Url/api/health?probe=0" -TimeoutSec 2
+            $resp = Invoke-RestMethod -Uri "$Url/api/health" -TimeoutSec 2
             if ($resp.ok) {
                 $ready = $true
                 break
@@ -34,23 +34,23 @@ if ($existing) {
     if (-not $ready) {
         Write-Warning "后端服务未能及时就绪，请检查控制台日志。"
     } else {
-        Write-Host "后端服务已就绪：$Url" -ForegroundColor Green
+        Write-Host "后端服务已就绪 ($Url)" -ForegroundColor Green
     }
 }
 
 # 优先使用 Microsoft Edge Beta 打开（支持最大化启动）
 $edgeBetaCandidates = @(
-    "$env:ProgramFiles(x86)\Microsoft\Edge Beta\Application\msedge.exe",
+    "${env:ProgramFiles(x86)}\Microsoft\Edge Beta\Application\msedge.exe",
     "$env:ProgramFiles\Microsoft\Edge Beta\Application\msedge.exe",
     "$env:LocalAppData\Microsoft\Edge Beta\Application\msedge.exe"
 )
 $edgeBeta = $edgeBetaCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($edgeBeta) {
-    Write-Host "使用 Microsoft Edge Beta 打开：$Url" -ForegroundColor Green
+    Write-Host "使用 Microsoft Edge Beta 打开 $Url" -ForegroundColor Green
     Start-Process -FilePath $edgeBeta -ArgumentList '--start-maximized', $Url
 } else {
-    Write-Host "未检测到 Edge Beta，使用系统默认浏览器打开：$Url" -ForegroundColor Yellow
+    Write-Host "未检测到 Edge Beta，使用系统默认浏览器打开 $Url" -ForegroundColor Yellow
     Start-Process $Url
 }
 

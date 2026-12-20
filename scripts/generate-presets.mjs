@@ -1,9 +1,6 @@
 /**
- * 预置高质量示范曲生成器：
- * 1. public/scores/five-centimeters-piano/   《One more time, One more chance》32 小节精编钢琴独奏（A 大调 4/4）
- * 2. public/scores/five-centimeters-quartet/ 《One more time, One more chance》24 小节室内乐四重奏（钢琴/小提琴/大提琴/长笛）
- *
- * 每首均输出标准 MusicXML 3.1 总谱、所有乐器独立分解谱 parts/<slug>.musicxml、真实延音回放 MIDI 及 meta.json。
+ * 同步《One more time, One more chance》82 小节钢琴独奏的总谱和 MIDI。
+ * 仅在缺少完整谱面时生成备用钢琴谱。
  */
 
 import fs from 'node:fs';
@@ -30,7 +27,7 @@ const run16 = (pitches) => pitches.map((p) => n(p, 0.25));
 const run32 = (pitches) => pitches.map((p) => n(p, 0.125));
 
 /* ===========================================================================
- * 示范曲 1：《One more time, One more chance》（精编多段落钢琴独奏，32 小节）
+ * 备用钢琴独奏《One more time, One more chance》（32 小节）
  * =========================================================================== */
 function buildPianoSoloSpec() {
   const measures = [];
@@ -644,170 +641,6 @@ function buildPianoSoloSpec() {
   };
 }
 
-/* ===========================================================================
- * 示范曲 2：《One more time, One more chance（室内乐四重奏版）》（24 小节）
- * 钢琴 (GM 0) + 小提琴 (GM 40) + 大提琴 (GM 42) + 长笛 (GM 73)
- * =========================================================================== */
-function buildChamberQuartetSpec() {
-  // 24 小节统一和声进行（A 大调）：
-  // 前奏 1-4:   A/E | F#m/D | C#m/Bm-E | E7
-  // A段 5-12:   A | E/G# | F#m | C#m | D | A/C# | Bm-E | E7
-  // B段 13-20:  A-E | F#m-C#m | D-A/C# | Bm-E | A-E | F#m-C#m | D-E | A
-  // 尾声 21-24: A-E | F#m-D | A/C#-E | A(add9)
-  const pianoMeasures = [];
-  const violinMeasures = [];
-  const celloMeasures = [];
-  const fluteMeasures = [];
-
-  const chordProg = [
-    // 前奏 (1..4)
-    { lh: ['A2', 'E3', 'A3', 'C#4', 'G#2', 'E3', 'B3', 'E4'], rh: [['A4', 'C#5', 'E5'], ['G#4', 'B4', 'E5']], cel: ['A2', 'G#2'], vln: [r(4)], fl: [r(2), n('E6', 1, { slur: 'start' }), n('C#6', 1, { slur: 'stop' })] },
-    { lh: ['F#2', 'C#3', 'F#3', 'A3', 'D2', 'A2', 'D3', 'F#3'], rh: [['A4', 'C#5', 'F#5'], ['A4', 'D5', 'F#5']], cel: ['F#2', 'D2'], vln: [r(2), n('F#5', 1, { slur: 'start' }), n('E5', 1, { slur: 'stop' })], fl: [n('A5', 2, { slur: 'start' }), n('F#5', 2, { slur: 'stop' })] },
-    { lh: ['C#2', 'G#2', 'C#3', 'E3', 'B1', 'F#2', 'E2', 'B2'], rh: [['G#4', 'C#5', 'E5'], ['F#4', 'B4', 'D5']], cel: ['C#2', 'B1'], vln: [n('E5', 1.5, { slur: 'start' }), n('D5', 0.5), n('C#5', 1), n('B4', 1, { slur: 'stop' })], fl: [n('G#5', 2), r(2)] },
-    { lh: ['E2', 'B2', 'E3', 'G#3', 'E2', 'B2', 'D3', 'G#3'], rh: [['G#4', 'B4', 'D5'], ['G#4', 'B4', 'E5']], cel: ['E2', 'E2'], vln: [n('B4', 3, { slur: 'start' }), r(1)], fl: [r(2), n('B5', 1.5, { slur: 'start' }), n('E5', 0.5, { slur: 'stop' })] },
-
-    // A段 (5..12)
-    { lh: ['A2', 'E3', 'A3', 'C#4', 'E4', 'C#4', 'A3', 'E3'], rh: [['A4', 'C#5'], ['E4', 'A4']], cel: ['A2', 'E3'], vln: [r(0.5), n('C#5', 0.5, { slur: 'start' }), n('E5', 0.5), n('E5', 0.5), n('F#5', 1), n('E5', 0.5), n('C#5', 0.5, { slur: 'stop' })], fl: [r(4)] },
-    { lh: ['G#2', 'E3', 'G#3', 'B3', 'E4', 'B3', 'G#3', 'E3'], rh: [['G#4', 'B4'], ['E4', 'G#4']], cel: ['G#2', 'B2'], vln: [n('B4', 1.5, { slur: 'start' }), n('C#5', 0.5), n('B4', 1), n('G#4', 1, { slur: 'stop' })], fl: [r(2), n('E6', 1, { slur: 'start' }), n('B5', 1, { slur: 'stop' })] },
-    { lh: ['F#2', 'C#3', 'F#3', 'A3', 'C#4', 'A3', 'F#3', 'C#3'], rh: [['F#4', 'A4'], ['A4', 'C#5']], cel: ['F#2', 'C#3'], vln: [r(0.5), n('A4', 0.5, { slur: 'start' }), n('C#5', 0.5), n('C#5', 0.5), n('E5', 1), n('C#5', 0.5), n('B4', 0.5, { slur: 'stop' })], fl: [r(4)] },
-    { lh: ['C#2', 'G#2', 'C#3', 'E3', 'G#3', 'E3', 'C#3', 'G#2'], rh: [['G#4', 'C#5'], ['E4', 'G#4']], cel: ['C#2', 'G#2'], vln: [n('G#4', 1.5, { slur: 'start' }), n('A4', 0.5), n('B4', 2, { slur: 'stop' })], fl: [r(1), n('G#5', 1, { slur: 'start' }), n('A5', 1), n('B5', 1, { slur: 'stop' })] },
-    { lh: ['D2', 'A2', 'D3', 'F#3', 'A3', 'F#3', 'D3', 'A2'], rh: [['F#4', 'A4', 'D5'], ['F#4', 'A4']], cel: ['D2', 'A2'], vln: [r(0.5), n('F#4', 0.5, { slur: 'start' }), n('A4', 0.5), n('D5', 0.5), n('F#5', 1), n('E5', 0.5), n('D5', 0.5, { slur: 'stop' })], fl: [n('A5', 2, { slur: 'start' }), n('F#5', 2, { slur: 'stop' })] },
-    { lh: ['C#2', 'A2', 'E3', 'A3', 'C#4', 'A3', 'E3', 'A2'], rh: [['A4', 'C#5'], ['E4', 'A4']], cel: ['C#2', 'E2'], vln: [n('C#5', 1.5, { slur: 'start' }), n('B4', 0.5), n('A4', 2, { slur: 'stop' })], fl: [n('E5', 2), r(2)] },
-    { lh: ['B1', 'F#2', 'B2', 'D3', 'E2', 'B2', 'E3', 'G#3'], rh: [['F#4', 'B4', 'D5'], ['G#4', 'B4']], cel: ['B1', 'E2'], vln: [n('B4', 1, { slur: 'start' }), n('D5', 1), n('C#5', 1), n('B4', 1, { slur: 'stop' })], fl: [n('F#5', 1.5, { slur: 'start' }), n('A5', 0.5), n('G#5', 2, { slur: 'stop' })] },
-    { lh: ['E2', 'B2', 'E3', 'G#3', 'E2', 'B2', 'D3', 'G#3'], rh: [['G#4', 'B4', 'E5'], ['G#4', 'D5']], cel: ['E2', 'B2'], vln: [n('E5', 2, { slur: 'start' }), n('C#5', 0.5), n('D5', 0.5), n('E5', 0.5), n('F#5', 0.5, { slur: 'stop' })], fl: [n('B5', 2), n('G#5', 1), n('B5', 1)] },
-
-    // B段 (13..20)
-    { lh: ['A1', 'E2', 'A2', 'C#3', 'E2', 'B2', 'E3', 'G#3'], rh: [['A4', 'C#5', 'E5'], ['G#4', 'B4', 'E5']], cel: ['A2', 'G#2'], vln: [n('A5', 1.5, { accent: true, slur: 'start' }), n('G#5', 0.5), n('A5', 1), n('B5', 1, { slur: 'stop' })], fl: [n('C#6', 1.5, { slur: 'start' }), n('B5', 0.5), n('C#6', 1), n('E6', 1, { slur: 'stop' })] },
-    { lh: ['F#1', 'C#2', 'F#2', 'A2', 'C#2', 'G#2', 'C#3', 'E3'], rh: [['A4', 'C#5', 'F#5'], ['G#4', 'C#5', 'E5']], cel: ['F#2', 'C#2'], vln: [n('C#6', 1.5, { accent: true, slur: 'start' }), n('B5', 0.5), n('A5', 1), n('F#5', 1, { slur: 'stop' })], fl: [n('F#6', 1.5, { slur: 'start' }), n('E6', 0.5), n('C#6', 1), n('A5', 1, { slur: 'stop' })] },
-    { lh: ['D2', 'A2', 'D3', 'F#3', 'C#2', 'A2', 'C#3', 'E3'], rh: [['A4', 'D5', 'F#5'], ['A4', 'C#5', 'E5']], cel: ['D2', 'C#2'], vln: [n('F#5', 1.5, { slur: 'start' }), n('E5', 0.5), n('F#5', 1), n('E5', 1, { slur: 'stop' })], fl: [n('A5', 1.5, { slur: 'start' }), n('B5', 0.5), n('A5', 1), n('C#6', 1, { slur: 'stop' })] },
-    { lh: ['B1', 'F#2', 'B2', 'D3', 'E2', 'B2', 'E3', 'G#3'], rh: [['F#4', 'B4', 'D5'], ['G#4', 'B4', 'E5']], cel: ['B1', 'E2'], vln: [n('D5', 1.5, { slur: 'start' }), n('C#5', 0.5), n('B4', 2, { slur: 'stop' })], fl: [n('F#5', 1), n('A5', 1), n('G#5', 2)] },
-    { lh: ['A1', 'E2', 'A2', 'C#3', 'G#1', 'E2', 'G#2', 'B2'], rh: [['A4', 'C#5', 'E5'], ['G#4', 'B4', 'E5']], cel: ['A2', 'G#2'], vln: [n('C#6', 1.5, { accent: true, slur: 'start' }), n('B5', 0.5), n('A5', 1), n('G#5', 1, { slur: 'stop' })], fl: [n('E6', 1, { slur: 'start' }), n('C#6', 1), n('B5', 1), n('E6', 1, { slur: 'stop' })] },
-    { lh: ['F#1', 'C#2', 'F#2', 'A2', 'C#2', 'G#2', 'C#3', 'E3'], rh: [['A4', 'C#5', 'F#5'], ['G#4', 'C#5', 'E5']], cel: ['F#2', 'C#2'], vln: [n('A5', 1.5, { accent: true, slur: 'start' }), n('G#5', 0.5), n('F#5', 1), n('E5', 1, { slur: 'stop' })], fl: [n('C#6', 2, { slur: 'start' }), n('A5', 1), n('G#5', 1, { slur: 'stop' })] },
-    { lh: ['D2', 'A2', 'D3', 'F#3', 'E2', 'B2', 'E3', 'G#3'], rh: [['A4', 'D5', 'F#5'], ['G#4', 'B4', 'E5']], cel: ['D2', 'E2'], vln: [n('F#5', 1, { slur: 'start' }), n('A5', 1), n('G#5', 1), n('B5', 1, { slur: 'stop' })], fl: [n('A5', 1, { slur: 'start' }), n('D6', 1), n('B5', 1), n('E6', 1, { slur: 'stop' })] },
-    { lh: ['A1', 'E2', 'A2', 'C#3', 'E3', 'C#3', 'A2', 'E2'], rh: [['A4', 'C#5', 'E5'], ['A4', 'C#5', 'E5']], cel: ['A2', 'E2'], vln: [n('A5', 3, { slur: 'start' }), r(1)], fl: [n('C#6', 2, { slur: 'start' }), n('A5', 2, { slur: 'stop' })] },
-
-    // 尾声 (21..24)
-    { lh: ['A2', 'E3', 'A3', 'C#4', 'G#2', 'E3', 'B3', 'E4'], rh: [['A4', 'C#5', 'E5'], ['G#4', 'B4', 'E5']], cel: ['A2', 'G#2'], vln: [n('E5', 2, { slur: 'start' }), n('B4', 2, { slur: 'stop' })], fl: [n('C#6', 2, { slur: 'start' }), n('B5', 2, { slur: 'stop' })] },
-    { lh: ['F#2', 'C#3', 'F#3', 'A3', 'D2', 'A2', 'D3', 'F#3'], rh: [['A4', 'C#5', 'F#5'], ['A4', 'D5', 'F#5']], cel: ['F#2', 'D2'], vln: [n('C#5', 2, { slur: 'start' }), n('A4', 2, { slur: 'stop' })], fl: [n('A5', 2, { slur: 'start' }), n('F#5', 2, { slur: 'stop' })] },
-    { lh: ['C#2', 'A2', 'E3', 'A3', 'E2', 'B2', 'E3', 'G#3'], rh: [['A4', 'C#5', 'E5'], ['G#4', 'B4', 'E5']], cel: ['C#2', 'E2'], vln: [n('C#5', 2, { slur: 'start' }), n('B4', 2, { slur: 'stop' })], fl: [n('E5', 2, { slur: 'start' }), n('G#5', 2, { slur: 'stop' })] },
-    { lh: ['A1', 'E2', 'A2', 'E3'], rh: [['A4', 'B4', 'C#5', 'E5']], cel: ['A2'], vln: [n('A4', 4, { fermata: true })], fl: [n('A5', 4, { fermata: true })] }
-  ];
-
-  chordProg.forEach((bar, idx) => {
-    const mNum = idx + 1;
-    const isLast = mNum === chordProg.length;
-
-    const commonMeta = {};
-    if (mNum === 1) {
-      commonMeta.tempo = 66;
-      commonMeta.tempoText = 'Dolce, espressivo';
-      commonMeta.dynamic = 'mp';
-    } else if (mNum === 5) {
-      commonMeta.rehearsal = 'A';
-      commonMeta.tempo = 64;
-      commonMeta.tempoText = 'cantabile';
-      commonMeta.dynamic = 'p';
-    } else if (mNum === 13) {
-      commonMeta.rehearsal = 'B';
-      commonMeta.tempo = 66;
-      commonMeta.tempoText = 'appassionato';
-      commonMeta.dynamic = 'mf';
-    } else if (mNum === 17) {
-      commonMeta.dynamic = 'f';
-    } else if (mNum === 21) {
-      commonMeta.rehearsal = 'C';
-      commonMeta.tempo = 56;
-      commonMeta.tempoText = 'come prima';
-      commonMeta.dynamic = 'p';
-    } else if (mNum === 23) {
-      commonMeta.tempo = 48;
-      commonMeta.tempoText = 'molto rit.';
-      commonMeta.dynamic = 'pp';
-    } else if (mNum === 24) {
-      commonMeta.tempo = 42;
-      commonMeta.tempoText = 'morendo';
-      commonMeta.dynamic = 'ppp';
-      commonMeta.barline = 'light-heavy';
-    }
-
-    pianoMeasures.push({
-      number: mNum,
-      ...commonMeta,
-      pedal: isLast
-        ? [
-            { beat: 0, type: 'change' },
-            { beat: 3.9, type: 'stop' }
-          ]
-        : [
-            { beat: 0, type: mNum === 1 ? 'start' : 'change' },
-            { beat: 2, type: 'change' }
-          ],
-      rh: isLast
-        ? [n(bar.rh[0], 4, { arpeggiate: true, fermata: true })]
-        : [
-            n(bar.rh[0], 2, { arpeggiate: true }),
-            n(bar.rh[1], 2, { arpeggiate: true })
-          ],
-      lh: isLast
-        ? [n(bar.lh, 4, { arpeggiate: true, fermata: true })]
-        : arp8(bar.lh)
-    });
-
-    violinMeasures.push({
-      number: mNum,
-      rehearsal: commonMeta.rehearsal,
-      dynamic: commonMeta.dynamic,
-      barline: commonMeta.barline,
-      notes: bar.vln
-    });
-
-    celloMeasures.push({
-      number: mNum,
-      rehearsal: commonMeta.rehearsal,
-      dynamic: commonMeta.dynamic,
-      barline: commonMeta.barline,
-      notes: isLast
-        ? [n(bar.cel[0], 4, { fermata: true })]
-        : [
-            n(bar.cel[0], 2, { slur: 'start' }),
-            n(bar.cel[1], 2, { slur: 'stop' })
-          ]
-    });
-
-    fluteMeasures.push({
-      number: mNum,
-      rehearsal: commonMeta.rehearsal,
-      dynamic: commonMeta.dynamic,
-      barline: commonMeta.barline,
-      notes: bar.fl
-    });
-  });
-
-  return {
-    title: 'One more time, One more chance',
-    subtitleCn: '秒速五厘米',
-    subtitleEn: '5 Centimeters per Second',
-    composer: 'Masayoshi Yamazaki',
-    arranger: 'Astra Chamber Arr.',
-    divisions: 8,
-    key: { fifths: 3, mode: 'major' },
-    time: { beats: 4, beatType: 4 },
-    tempo: 66,
-    sections: [
-      { name: '前奏', startMeasure: 1, endMeasure: 4 },
-      { name: 'A段', rehearsal: 'A', startMeasure: 5, endMeasure: 12 },
-      { name: 'B段', rehearsal: 'B', startMeasure: 13, endMeasure: 20 },
-      { name: '尾声', rehearsal: 'C', startMeasure: 21, endMeasure: 24 }
-    ],
-    parts: [
-      { id: 'P1', slug: 'piano', name: '钢琴', gmProgram: 0, channel: 0, staves: 2, clef: 'grand', measures: pianoMeasures },
-      { id: 'P2', slug: 'violin', name: '小提琴', gmProgram: 40, channel: 1, staves: 1, clef: 'treble', measures: violinMeasures },
-      { id: 'P3', slug: 'cello', name: '大提琴', gmProgram: 42, channel: 2, staves: 1, clef: 'bass', measures: celloMeasures },
-      { id: 'P4', slug: 'flute', name: '长笛', gmProgram: 73, channel: 3, staves: 1, clef: 'treble', measures: fluteMeasures }
-    ]
-  };
-}
-
 function writePreset(id, spec) {
   const dir = path.join(ROOT_DIR, 'public', 'scores', id);
   const partsDir = path.join(dir, 'parts');
@@ -876,4 +709,3 @@ function syncOrWritePianoPreset() {
 }
 
 syncOrWritePianoPreset();
-writePreset('five-centimeters-quartet', buildChamberQuartetSpec());

@@ -8,6 +8,8 @@
  */
 
 import { encodeMidiBuffer, parseMidiBuffer } from './midi-binary.mjs';
+import { notePerformance, pairNoteSlides } from '../public/js/note-performance.js';
+import { expressionEvents } from '../public/js/score-mix.js';
 import {
   compileScoreJsonToMusicXml,
   extractStandaloneParts,
@@ -353,6 +355,7 @@ export function musicXmlToMidiBuffer(xml, metaOverride = null) {
 
     const notes = [];
     const controlChanges = [];
+    const pitchBends = [];
     const openTies = new Map(); // `${voice}:${midi}` -> noteRef
 
     let divisions = 1;
@@ -367,6 +370,7 @@ export function musicXmlToMidiBuffer(xml, metaOverride = null) {
     let mMatch;
     while ((mMatch = measureRegex.exec(partBody)) !== null) {
       const mBody = mMatch[1];
+      const slideEvents = /<slide\b/i.test(mBody) ? [] : null;
 
       // 读 divisions / key / time
       const divM = mBody.match(/<divisions>(\d+)<\/divisions>/i);
@@ -494,23 +498,42 @@ export function musicXmlToMidiBuffer(xml, metaOverride = null) {
           const hasTieStart = /<tie\b[^>]*type=["']start["']/i.test(block);
           const hasTieStop = /<tie\b[^>]*type=["']stop["']/i.test(block);
           const tieKey = `${voice}:${midi}`;
+          // 只读取 note 起始标签，子元素的属性不能改变本音的起止和力度。
+          const noteTag = block.slice(0, block.indexOf('>'));
+          const { attack, release, velocity } = notePerformance({
+            attack: noteTag.match(/\sattack\s*=\s*["']([^"']+)["']/i)?.[1],
+            release: noteTag.match(/\srelease\s*=\s*["']([^"']+)["']/i)?.[1],
+            dynamics: noteTag.match(/\sdynamics\s*=\s*["']([^"']+)["']/i)?.[1]
+          }, divisions);
 
           if (hasTieStop && openTies.has(tieKey)) {
             const prevNote = openTies.get(tieKey);
             prevNote.durationTicks += durTicks;
             if (!hasTieStart) {
+              if (release) prevNote.release = release;
               openTies.delete(tieKey);
             }
           } else {
             const accentBoost = /<accent\b/i.test(block) ? 14 : 0;
-            const velocity = Math.min(127, currentVelocity + accentBoost);
             const noteObj = {
               midi,
               startTick,
               durationTicks: durTicks,
-              velocity
+              velocity: velocity ?? Math.min(127, currentVelocity + accentBoost)
             };
+            if (attack) noteObj.attack = attack;
+            if (!hasTieStart && release) noteObj.release = release;
             notes.push(noteObj);
+            if (slideEvents) {
+              const slide = block.match(/<slide\b[^>]*>/i)?.[0] || '';
+              slideEvents.push({
+                note: noteObj, voice, pitch: midi, start: startTick,
+                get end() { return startTick + noteObj.durationTicks; },
+                edge: slide.match(/\btype=["'](start|stop)["']/i)?.[1],
+                number: slide.match(/\bnumber=["'](\d+)["']/i)?.[1],
+                vibrato: /<other-play\b[^>]*type=["']vibrato["']\s*>\s*light\s*</i.test(block)
+              });
+            }
             if (hasTieStart) {
               openTies.set(tieKey, noteObj);
             }
@@ -518,16 +541,34 @@ export function musicXmlToMidiBuffer(xml, metaOverride = null) {
         }
       }
 
+      if (slideEvents && !partMeta.isPercussion) {
+        const bpm = tempos.findLast((t) => t.tick <= measureStartTick)?.bpm || meta.initialTempo || 72;
+        pairNoteSlides(slideEvents, ppq, bpm);
+      }
       const expectedMeasureDivs = Math.round(divisions * currentBeats * (4 / currentBeatType));
       const actualDivs = maxCursor > 0 ? maxCursor : expectedMeasureDivs;
       measureStartTick += Math.round((actualDivs / divisions) * ppq);
     }
 
+    for (const n of notes) {
+      if (n.slideLanding) continue;
+      // 收音偏移基于记谱终点。起音提前到曲首之前时，仅截断起点。
+      const endTick = n.startTick + (n.slide?.length ?? n.durationTicks) + Math.round((n.release || 0) * ppq);
+      n.startTick = Math.max(0, n.startTick + Math.round((n.attack || 0) * ppq));
+      n.durationTicks = Math.max(1, endTick - n.startTick);
+      if (!n.slide) continue;
+      n.midi = n.slide.pitch;
+      for (const [pos, value] of n.slide.points) {
+        pitchBends.push({ tick: n.startTick + pos * n.durationTicks, value });
+      }
+    }
+    controlChanges.push(...expressionEvents(partMeta, ppq, measureStartTick));
     tracks.push({
       name: partMeta.name,
       channel: partMeta.isPercussion ? 9 : partMeta.channel,
       program: partMeta.gmProgram ?? 0,
-      notes,
+      notes: notes.filter((n) => !n.slideLanding),
+      pitchBends,
       controlChanges
     });
     partIdx++;

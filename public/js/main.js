@@ -29,8 +29,16 @@ async function boot() {
     numberEl: document.getElementById("systemNumber"),
   });
 
-  let currentBundle = await loadScoreBundle(DEMO_ID, null);
-  audio.configureParts(currentBundle.meta.parts || []);
+  const initial = new URLSearchParams(location.search);
+  let currentBundle = await loadScoreBundle(initial.get("score") || DEMO_ID, initial.get("part"));
+  if (typeof BroadcastChannel === "function") {
+    const channel = new BroadcastChannel("astra.ensemble");
+    channel.onmessage = () => audio.ensemble.releaseToOtherTab();
+    audio.ensemble.onClaim = () => channel.postMessage("active");
+  }
+  audio.configureParts(currentBundle.meta.parts || [], currentBundle.meta.id);
+  if (currentBundle.activePartId) audio.ensembleTarget = currentBundle.activePartId;
+  window.addEventListener("pagehide", () => audio.ensemble.leave());
 
   if (currentBundle.empty) {
     view.clear();
@@ -46,30 +54,76 @@ async function boot() {
 
   const transport = new Transport({
     timing: currentBundle.timing,
+    viewedPartId: currentBundle.activePartId,
     audio,
     view,
     keyboard,
     onFrame: () => {},
   });
+  audio.ensemble.onDisplaced = () => transport.pause();
 
   let ui = null;
+  let loadVersion = 0;
+  function syncUrl() {
+    const url = new URL(location.href);
+    url.searchParams.set("score", currentBundle.meta.id);
+    if (currentBundle.activePartSlug) url.searchParams.set("part", currentBundle.activePartSlug);
+    else url.searchParams.delete("part");
+    url.searchParams.delete("bar");
+    history.replaceState(null, "", url);
+  }
 
   async function loadScore(scoreId, partSlug = null) {
+    const version = ++loadVersion;
+    ui?.cancelScoreDrag();
+    const prevScoreId = currentBundle?.meta?.id || null;
+    const position = transport.t;
     transport.pause();
     keyboard.clearAll();
     const bundle = await loadScoreBundle(scoreId, partSlug);
+    if (version !== loadVersion) return;
+    // 读取乐谱期间旧谱面仍可见，替换之前释放新发生的指针捕获。
+    ui?.cancelScoreDrag();
     currentBundle = bundle;
 
-    audio.configureParts(bundle.meta.parts || []);
+    const sameScore = prevScoreId === bundle.meta.id;
+    if (!sameScore) audio.configureParts(bundle.meta.parts || [], bundle.meta.id);
+    audio.ensembleTarget = bundle.activePartId || bundle.meta.parts?.[0]?.id || null;
     if (bundle.empty) {
       view.clear();
     } else {
       await view.load(bundle.systems, null, { isMultiPart: bundle.isMultiPartView });
     }
-    transport.loadTiming(bundle.timing);
-    transport.setViewedPartId(bundle.activePartId || null);
+    if (version !== loadVersion) return;
+    transport.loadTiming(bundle.timing, bundle.activePartId);
+    if (sameScore) transport.seek(position);
+    syncUrl();
 
-    if (ui) ui.setScoreState(bundle.meta, bundle.activePartSlug || null);
+    // 切换至带有 FL 工程原配音库的曲目（如 Moonlight）时，自动匹配其 FL 工程音库与 15 声部音色
+    const prefSf = bundle.meta?.preferredSoundFont || null;
+    if (prefSf && prevScoreId !== scoreId && audio.soundFontUrl !== prefSf) {
+      audio.useSoundFont(prefSf).catch(() => {});
+      if (ui && typeof ui.refreshSoundFontPresets === "function") {
+        await ui.refreshSoundFontPresets(prefSf);
+      }
+      const sel = document.getElementById("soundfontSelect");
+      if (sel) sel.value = prefSf;
+    }
+
+    if (ui) {
+      if (version !== loadVersion) return;
+      ui.setScoreState(bundle.meta, bundle.activePartSlug || null);
+      if (!sameScore && bundle.meta.parts?.length > 1 && !audio.soundFontUrl) {
+        const banks = await getSoundFonts();
+        if (version !== loadVersion) return;
+        audio.soundFontUrl = (banks?.defaultSoundFont || banks?.installed?.[0])?.url || null;
+        await ui.refreshSoundFontPresets(audio.soundFontUrl || "");
+        if (version !== loadVersion) return;
+      }
+      if (typeof ui.syncStageInstrumentToPart === "function") {
+        ui.syncStageInstrumentToPart(bundle.activePartSlug || null);
+      }
+    }
     window.Astra.meta = bundle.meta;
     window.Astra.timing = bundle.timing;
     transport.emit(true);
@@ -80,6 +134,7 @@ async function boot() {
     transport,
     audio,
     meta: currentBundle.meta,
+    activePartSlug: currentBundle.activePartSlug,
     view,
     onLoadScore: loadScore,
   });
@@ -89,15 +144,38 @@ async function boot() {
     keyboard.setStates(snap.keys);
     ui.updateChrome(snap);
   };
+  const firstBar = Number(initial.get("bar"));
+  if (Number.isInteger(firstBar) && firstBar > 0) transport.seekMeasure(firstBar);
   transport.emit(true);
 
-  // 后台登记默认开源 SoundFont（FluidR3Mono_GM.sf3），在首次点击播放/弹键时自动激活 SpessaSynth 采样
+  // 后台登记默认 SoundFont / VST3 音库（优先 FL 工程原配音库 -> 已保存有效音库 -> FL Studio 2026 Packs -> FluidR3）
   getSoundFonts().then((sfData) => {
-    const defSf = sfData?.defaultSoundFont || sfData?.installed?.[0];
-    if (defSf?.url && !audio.soundFontUrl) {
-      audio.soundFontUrl = defSf.url;
+    const installed = sfData?.installed || [];
+    const vstBanks = sfData?.vstBanks || [];
+    const prefSf = currentBundle?.meta?.preferredSoundFont || null;
+    const defSf = sfData?.defaultSoundFont || installed[0];
+    const savedValid =
+      audio.soundFontUrl &&
+      (installed.some((s) => s.url === audio.soundFontUrl) ||
+        vstBanks.some((b) => b.url === audio.soundFontUrl));
+
+    if (prefSf && installed.some((s) => s.url === prefSf)) {
+      audio.soundFontUrl = prefSf;
+    } else if (!savedValid) {
+      if (defSf?.url) {
+        audio.soundFontUrl = defSf.url;
+      }
+    }
+    if (ui && typeof ui.refreshSoundFontPresets === "function") {
+      ui.refreshSoundFontPresets(audio.soundFontUrl || "", { restoreVst: true }).then(() => {
+        ui.syncStageInstrumentToPart(currentBundle.activePartSlug || null);
+      });
     }
   });
+  // 若用户此前开启了 FL Studio 实时 MIDI 桥接，启动时自动静默重连 loopMIDI
+  if (audio.midiEnabled) {
+    audio.initMidiAccess().catch(() => {});
+  }
 
   let last = performance.now();
   function frame(now) {
@@ -128,14 +206,6 @@ async function boot() {
     seekMeasure: (m, f = 0) => {
       transport.seekMeasure(m, f);
       transport.pause();
-    },
-    steerPrompt: (text) => {
-      ui.openDrawer("ai");
-      const box = document.getElementById("aiChatInput");
-      if (box) {
-        box.value = text;
-        box.focus();
-      }
     },
     fonts() {
       const faces = [];

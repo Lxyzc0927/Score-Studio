@@ -1,21 +1,18 @@
 /**
  * Astra Score Studio 后端 HTTP + REST + SSE 应用工厂
  * - 100% 兼容托管 public/ 全部静态前端视觉资源（含精确字体、OSMD、SpessaSynth、参考帧等）
- * - 完整提供 OpenAI 兼容 API 扒谱流水线、曲库导入分谱、开源 SoundFont 音库目录与下载接口
+ * - 提供本地曲库导入分谱、SoundFont 音库管理、FL Studio 与 VST3 实时演奏接口
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { ChatManager } from './chat-manager.mjs';
-import { ConfigStore } from './config-store.mjs';
+import { FlStudioBridge } from './fl-bridge.mjs';
 import { LibraryStore } from './library-store.mjs';
 import { parseMultipartRequest, readJsonBody } from './multipart.mjs';
 import { GM_INSTRUMENTS } from './musicxml-tools.mjs';
-import { checkOpenAiHealth, listOpenAiModels } from './openai-client.mjs';
-import { SoundFontManager } from './soundfont-manager.mjs';
-import { TranscribeManager } from './transcribe-manager.mjs';
+import { SoundFontManager, SYNTH_PRESETS } from './soundfont-manager.mjs';
+import { VstBridge } from './vst-bridge.mjs';
 
 export const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -125,12 +122,19 @@ function sendStaticFile(filePath, req, res) {
   });
 }
 
-function detectToolPresence(command, args = ['-version']) {
+// 只加载本地监听地址和 FL Studio 路径，优先使用启动进程中已有的环境变量。
+function loadLocalSettings(rootDir) {
+  let text;
   try {
-    execFileSync(command, args, { stdio: 'ignore', timeout: 3000, windowsHide: true });
-    return true;
+    text = fs.readFileSync(path.join(rootDir, '.env'), 'utf8');
   } catch {
-    return false;
+    return;
+  }
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.match(/^\s*(HOST|PORT|FL_STUDIO_DIR)\s*=\s*(.*?)\s*$/);
+    if (!match || match[1] in process.env) continue;
+    const [, key, value] = match;
+    process.env[key] = value.replace(/^(["'])(.*)\1$/, '$2');
   }
 }
 
@@ -139,17 +143,11 @@ export function createApp({ rootDir }) {
   const soundfontsDir = path.join(rootDir, 'soundfonts');
   const referencesDir = path.join(rootDir, 'references');
 
-  const configStore = new ConfigStore(rootDir);
+  loadLocalSettings(rootDir);
   const libraryStore = new LibraryStore(rootDir);
   const soundFontManager = new SoundFontManager(rootDir);
-  const chatManager = new ChatManager({ rootDir, configStore, libraryStore });
-  const transcribeManager = new TranscribeManager({ rootDir, configStore, libraryStore, chatManager });
-
-  const envCapabilities = {
-    nodeVersion: process.version,
-    ffmpegAvailable: detectToolPresence('ffmpeg', ['-version']),
-    pythonAvailable: detectToolPresence('python', ['--version'])
-  };
+  const flStudioBridge = new FlStudioBridge(rootDir);
+  const vstBridge = new VstBridge(rootDir);
 
   async function handleApi(req, res, url) {
     const method = req.method || 'GET';
@@ -159,27 +157,6 @@ export function createApp({ rootDir }) {
     // 1. 健康检查与系统状态
     // ------------------------------------------------------------------
     if (method === 'GET' && pathname === '/api/health') {
-      const shouldProbe = url.searchParams.get('probe') !== '0';
-      const runtimeCfg = configStore.getRuntimeConfig();
-      const publicCfg = configStore.getPublicConfig();
-
-      const aiHealth = shouldProbe
-        ? await checkOpenAiHealth(runtimeCfg, { timeoutMs: 8000 })
-        : {
-            ok: publicCfg.configured,
-            reachable: null,
-            configured: publicCfg.configured,
-            provider: 'openai-compatible',
-            baseUrl: publicCfg.baseUrl,
-            model: publicCfg.model,
-            reasoningEffort: publicCfg.reasoningEffort,
-            apiMode: publicCfg.apiMode,
-            hasApiKey: publicCfg.hasApiKey,
-            modelAvailable: null,
-            modelsCount: 0,
-            error: publicCfg.configured ? null : '未配置 API Key'
-          };
-
       const sfStatus = soundFontManager.getCatalogAndStatus();
       const scores = libraryStore.listScores();
 
@@ -187,153 +164,22 @@ export function createApp({ rootDir }) {
         ok: true,
         service: 'astra-score-studio',
         timestamp: new Date().toISOString(),
-        ai: aiHealth,
-        defaultModel: publicCfg.model,
-        reasoningEffort: publicCfg.reasoningEffort,
-        apiMode: publicCfg.apiMode,
-        contextWindowTokens: publicCfg.contextWindowTokens,
-        autoCompact: publicCfg.autoCompact,
-        compactThresholdRatio: publicCfg.compactThresholdRatio,
         soundfontsInstalled: sfStatus.installedCount,
         defaultSoundFont: sfStatus.defaultSoundFont,
         scoresCount: scores.length,
-        capabilities: envCapabilities
+        capabilities: { nodeVersion: process.version }
       });
     }
 
     // ------------------------------------------------------------------
-    // 2. OpenAI 兼容 API 配置、连通性测试与模型列表
+    // 2. GM 乐器列表
     // ------------------------------------------------------------------
-    if (method === 'GET' && pathname === '/api/ai/config') {
-      return sendJson(res, 200, configStore.getPublicConfig());
-    }
-
-    if (method === 'PUT' && pathname === '/api/ai/config') {
-      const body = await readJsonBody(req);
-      const updated = configStore.updateConfig(body);
-      return sendJson(res, 200, { ok: true, config: updated });
-    }
-
-    if (method === 'POST' && pathname === '/api/ai/test') {
-      const body = await readJsonBody(req);
-      const runtimeCfg = configStore.getRuntimeConfig(body || {});
-      const health = await checkOpenAiHealth(runtimeCfg, { timeoutMs: 8000 });
-      return sendJson(res, 200, health);
-    }
-
-    if (method === 'GET' && pathname === '/api/ai/models') {
-      const runtimeCfg = configStore.getRuntimeConfig();
-      const list = await listOpenAiModels(runtimeCfg, { timeoutMs: 10_000 });
-      return sendJson(res, 200, list);
-    }
-
-    // ------------------------------------------------------------------
-    // 2.5 AI 制谱协作对话（272K 上下文 + 流式 SSE + 上下文压缩）
-    // ------------------------------------------------------------------
-    if (method === 'GET' && pathname === '/api/ai/chat') {
-      const sessions = chatManager.listSessions();
-      return sendJson(res, 200, { count: sessions.length, sessions });
-    }
-
-    if (method === 'POST' && pathname === '/api/ai/chat') {
-      const body = await readJsonBody(req);
-      const session = chatManager.createSession({
-        scoreContext: body.scoreContext || null,
-        contextWindowTokens: body.contextWindowTokens,
-        autoCompact: body.autoCompact
-      });
-      return sendJson(res, 201, { ok: true, session });
-    }
-
-    const chatMsgMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/messages$/);
-    if (method === 'POST' && chatMsgMatch) {
-      const sessionId = decodeURIComponent(chatMsgMatch[1]);
-      const body = await readJsonBody(req, 10 * 1024 * 1024);
-      await chatManager.handleMessageStream(
-        sessionId,
-        {
-          content: body.content || body.message || '',
-          scoreContext: body.scoreContext || null,
-          configOverrides: extractConfigOverrides(body)
-        },
-        res
-      );
-      return;
-    }
-
-    const chatCompactMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/compact$/);
-    if (method === 'POST' && chatCompactMatch) {
-      const sessionId = decodeURIComponent(chatCompactMatch[1]);
-      const body = await readJsonBody(req);
-      const result = await chatManager.compactSession(sessionId, {
-        instructions: body.instructions || body.prompt || '',
-        keepRecent: body.keepRecent,
-        trigger: 'manual',
-        configOverrides: extractConfigOverrides(body)
-      });
-      return sendJson(res, 200, result);
-    }
-
-    const chatAttachmentMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/attachment$/);
-    if (chatAttachmentMatch) {
-      const sessionId = decodeURIComponent(chatAttachmentMatch[1]);
-      if (method === 'POST') {
-        const contentType = String(req.headers['content-type'] || '').toLowerCase();
-        let filename = '';
-        let buffer = null;
-        if (contentType.includes('multipart/form-data')) {
-          const parsed = await parseMultipartRequest(req, 100 * 1024 * 1024);
-          const file = parsed.files[0];
-          if (!file) {
-            return sendJson(res, 400, { error: '请附带音频或 MIDI 文件（file）' });
-          }
-          filename = file.filename;
-          buffer = file.buffer;
-        } else {
-          const body = await readJsonBody(req, 30 * 1024 * 1024);
-          filename = body.filename || 'audio.mp3';
-          if (typeof body.base64 === 'string') {
-            buffer = Buffer.from(body.base64, 'base64');
-          } else {
-            return sendJson(res, 400, { error: '请提供 multipart 文件或 JSON base64 字段' });
-          }
-        }
-        const result = await chatManager.attachMedia(sessionId, { filename, buffer });
-        return sendJson(res, 200, result);
-      }
-      if (method === 'DELETE') {
-        const result = chatManager.removeAttachment(sessionId);
-        return sendJson(res, 200, result);
-      }
-    }
-
-    const chatStopMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)\/stop$/);
-    if (method === 'POST' && chatStopMatch) {
-      const sessionId = decodeURIComponent(chatStopMatch[1]);
-      const result = chatManager.stopSession(sessionId);
-      return sendJson(res, 200, result);
-    }
-
-    const chatItemMatch = pathname.match(/^\/api\/ai\/chat\/([^/]+)$/);
-    if (chatItemMatch) {
-      const sessionId = decodeURIComponent(chatItemMatch[1]);
-      if (method === 'GET') {
-        const session = chatManager.getSession(sessionId);
-        if (!session) return sendJson(res, 404, { error: `找不到对话会话: ${sessionId}` });
-        return sendJson(res, 200, { ok: true, session });
-      }
-      if (method === 'DELETE') {
-        const result = chatManager.deleteSession(sessionId);
-        return sendJson(res, 200, result);
-      }
-    }
-
     if (method === 'GET' && pathname === '/api/instruments') {
       return sendJson(res, 200, { instruments: GM_INSTRUMENTS });
     }
 
     // ------------------------------------------------------------------
-    // 3. 本地曲库（预置 + 上传 + 扒谱成品）与多乐器分谱文件服务
+    // 3. 本地曲库（预置与上传）与多乐器分谱文件服务
     // ------------------------------------------------------------------
     if (method === 'GET' && pathname === '/api/scores') {
       const scores = libraryStore.listScores();
@@ -428,104 +274,31 @@ export function createApp({ rootDir }) {
     }
 
     // ------------------------------------------------------------------
-    // 4. OpenAI 兼容 AI 多乐器扒谱流水线 & SSE 流
-    // ------------------------------------------------------------------
-    if (method === 'GET' && pathname === '/api/transcribe') {
-      const jobs = transcribeManager.listJobs();
-      return sendJson(res, 200, { count: jobs.length, jobs });
-    }
-
-    if (method === 'POST' && pathname === '/api/transcribe') {
-      const contentType = String(req.headers['content-type'] || '').toLowerCase();
-      let params = {};
-
-      if (contentType.includes('multipart/form-data')) {
-        const parsed = await parseMultipartRequest(req, 100 * 1024 * 1024);
-        const f = parsed.fields;
-        const uploadedFile = parsed.files[0] || null;
-        params = {
-          prompt: f.prompt,
-          sourceUrl: f.sourceUrl,
-          title: f.title,
-          subtitleCn: f.subtitleCn,
-          subtitleEn: f.subtitleEn,
-          composer: f.composer,
-          arranger: f.arranger,
-          instruments: f.instruments,
-          measuresHint: f.measuresHint,
-          style: f.style,
-          mode: f.mode,
-          chatSessionId: f.chatSessionId,
-          chatBrief: f.chatBrief,
-          uploadedFile,
-          configOverrides: extractConfigOverrides(f)
-        };
-      } else {
-        const body = await readJsonBody(req, 20 * 1024 * 1024);
-        params = {
-          prompt: body.prompt,
-          sourceUrl: body.sourceUrl,
-          title: body.title,
-          subtitleCn: body.subtitleCn,
-          subtitleEn: body.subtitleEn,
-          composer: body.composer,
-          arranger: body.arranger,
-          instruments: body.instruments,
-          measuresHint: body.measuresHint,
-          style: body.style,
-          mode: body.mode,
-          chatSessionId: body.chatSessionId,
-          chatBrief: body.chatBrief,
-          configOverrides: extractConfigOverrides(body)
-        };
-      }
-
-      const jobSummary = transcribeManager.createJob(params);
-      return sendJson(res, 202, { ok: true, job: jobSummary, ...jobSummary });
-    }
-
-    // GET /api/transcribe/:jobId/stream
-    const streamMatch = pathname.match(/^\/api\/transcribe\/([^/]+)\/stream$/);
-    if (method === 'GET' && streamMatch) {
-      const jobId = decodeURIComponent(streamMatch[1]);
-      return transcribeManager.subscribeStream(jobId, res);
-    }
-
-    // POST /api/transcribe/:jobId/steer
-    const steerMatch = pathname.match(/^\/api\/transcribe\/([^/]+)\/steer$/);
-    if (method === 'POST' && steerMatch) {
-      const jobId = decodeURIComponent(steerMatch[1]);
-      const body = await readJsonBody(req);
-      const result = transcribeManager.steerJob(
-        jobId,
-        body.prompt || body.instruction || '',
-        extractConfigOverrides(body)
-      );
-      return sendJson(res, 200, result);
-    }
-
-    // POST /api/transcribe/:jobId/interrupt
-    const interruptMatch = pathname.match(/^\/api\/transcribe\/([^/]+)\/interrupt$/);
-    if (method === 'POST' && interruptMatch) {
-      const jobId = decodeURIComponent(interruptMatch[1]);
-      const result = transcribeManager.interruptJob(jobId);
-      return sendJson(res, 200, result);
-    }
-
-    // GET /api/transcribe/:jobId
-    const jobItemMatch = pathname.match(/^\/api\/transcribe\/([^/]+)$/);
-    if (method === 'GET' && jobItemMatch) {
-      const jobId = decodeURIComponent(jobItemMatch[1]);
-      const job = transcribeManager.getJob(jobId);
-      if (!job) return sendJson(res, 404, { error: `找不到扒谱任务: ${jobId}` });
-      return sendJson(res, 200, job);
-    }
-
-    // ------------------------------------------------------------------
-    // 5. 开源 SoundFont 音库目录与下载管理
+    // 4. 开源 SoundFont 与本机 VST3（Kontakt 8 / Ample）音库目录管理
     // ------------------------------------------------------------------
     if (method === 'GET' && pathname === '/api/soundfonts') {
-      return sendJson(res, 200, soundFontManager.getCatalogAndStatus());
+      const sfStatus = soundFontManager.getCatalogAndStatus();
+      return sendJson(res, 200, {
+        ...sfStatus,
+        vstBanks: vstBridge.getBanks()
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/soundfonts/presets') {
+      const file = url.searchParams.get('file') || url.searchParams.get('id') || '';
+      if (file.startsWith('vst:')) {
+        const vstData = vstBridge.getBankPresets(file);
+        if (!vstData) {
+          return sendJson(res, 404, { error: `未找到本地 VST3 音库: ${file}` });
+        }
+        return sendJson(res, 200, vstData);
+      }
+      if (!file) return sendJson(res, 200, SYNTH_PRESETS);
+      const data = soundFontManager.getSoundFontPresets(file);
+      if (!data) {
+        return sendJson(res, 404, { error: `未找到音色库: ${file}` });
+      }
+      return sendJson(res, 200, data);
     }
 
     if (method === 'POST' && pathname === '/api/soundfonts/download') {
@@ -554,6 +327,123 @@ export function createApp({ rootDir }) {
       return soundFontManager.subscribeDownloadProgress(id, res);
     }
 
+    // ------------------------------------------------------------------
+    // 5. FL Studio 音库同步与直连桥接
+    // ------------------------------------------------------------------
+    if (method === 'GET' && pathname === '/api/fl-studio/status') {
+      return sendJson(res, 200, flStudioBridge.getStatus());
+    }
+
+    if (method === 'POST' && pathname === '/api/fl-studio/sync-soundfont') {
+      const body = await readJsonBody(req);
+      const result = await flStudioBridge.syncSoundFont({
+        flRoot: body?.flRoot || null
+      });
+      const catalog = soundFontManager.getCatalogAndStatus();
+      return sendJson(res, 200, {
+        ...result,
+        soundfonts: catalog
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/fl-studio/launch') {
+      const launched = flStudioBridge.launchFlStudio();
+      return sendJson(res, 200, {
+        ...launched,
+        status: flStudioBridge.getStatus()
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/fl-studio/open-score') {
+      const body = await readJsonBody(req);
+      const scoreId = String(body?.scoreId || '').trim();
+      if (!scoreId) {
+        return sendJson(res, 400, { error: '请提供要发送到 FL Studio 的 scoreId' });
+      }
+      const score = libraryStore.getScore(scoreId);
+      if (!score || !score.midiPath) {
+        return sendJson(res, 404, { error: `曲目 ${scoreId} 没有可导出的 MIDI 文件` });
+      }
+      const midiAbs = libraryStore.resolveScoreFile(scoreId, score.midiPath);
+      if (!midiAbs) {
+        return sendJson(res, 404, { error: `曲目 ${scoreId} 的 MIDI 文件不存在` });
+      }
+      const launched = flStudioBridge.openMidiInFlStudio(midiAbs);
+      return sendJson(res, 200, launched);
+    }
+
+    // ------------------------------------------------------------------
+    // 6. 本地无头 VST3 / Kontakt 8 实时宿主接口（免开 FL Studio 直出）
+    // ------------------------------------------------------------------
+    if (method === 'GET' && pathname === '/api/vst/status') {
+      return sendJson(res, 200, vstBridge.getStatus());
+    }
+
+    if (method === 'GET' && pathname === '/api/vst/presets') {
+      const bank = url.searchParams.get('bank') || 'vst:kontakt8';
+      const data = vstBridge.getBankPresets(bank);
+      if (!data) return sendJson(res, 404, { error: `未找到 VST3 音库: ${bank}` });
+      return sendJson(res, 200, data);
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/ensemble') {
+      return sendJson(res, 200, await vstBridge.ensemble.configure(await readJsonBody(req)));
+    }
+    if (method === 'GET' && pathname === '/api/vst/ensemble') {
+      return sendJson(res, 200, await vstBridge.ensemble.status());
+    }
+    if (method === 'POST' && pathname === '/api/vst/ensemble/events') {
+      return sendJson(res, 200, vstBridge.ensemble.send(await readJsonBody(req)));
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/select') {
+      const body = await readJsonBody(req);
+      const result = await vstBridge.selectPreset({
+        bankId: body?.bankId || 'vst:kontakt8',
+        presetId: body?.presetId || ''
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/midi') {
+      const body = await readJsonBody(req);
+      const sent = vstBridge.sendMidi(body?.events || [], {
+        collapseChannel: body?.collapseChannel !== false,
+        presetId: body?.presetId
+      });
+      return sendJson(res, 200, { ok: sent });
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/all-notes-off') {
+      const ok = vstBridge.allNotesOff();
+      return sendJson(res, 200, { ok });
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/volume') {
+      const body = await readJsonBody(req);
+      const result = await vstBridge.setVolume(body?.gain ?? 0.85);
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/open-editor') {
+      const body = await readJsonBody(req);
+      const result = await vstBridge.openEditor({
+        pluginId: body?.pluginId || 'kontakt8',
+        presetName: body?.presetName || ''
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (method === 'POST' && pathname === '/api/vst/test-note') {
+      const body = await readJsonBody(req);
+      const result = await vstBridge.testNote({
+        midi: Number(body?.midi ?? 60),
+        vel: Number(body?.vel ?? 108),
+        chord: body?.chord !== false
+      });
+      return sendJson(res, 200, result);
+    }
+
     return sendJson(res, 404, { error: `未知的 API 路径: ${method} ${pathname}` });
   }
 
@@ -565,7 +455,7 @@ export function createApp({ rootDir }) {
       if (url.pathname.startsWith('/api/')) {
         if (req.method === 'OPTIONS') {
           res.writeHead(204, {
-            Allow: 'GET, POST, PUT, DELETE, HEAD, OPTIONS'
+            Allow: 'GET, POST, DELETE, HEAD, OPTIONS'
           });
           res.end();
           return;
@@ -655,29 +545,9 @@ export function createApp({ rootDir }) {
 
   return {
     server,
-    configStore,
     libraryStore,
     soundFontManager,
-    chatManager,
-    transcribeManager
+    flStudioBridge,
+    vstBridge
   };
-}
-
-function extractConfigOverrides(source = {}) {
-  const out = {};
-  if (source.baseUrl) out.baseUrl = source.baseUrl;
-  if (source.apiKey) out.apiKey = source.apiKey;
-  if (source.model) out.model = source.model;
-  if (source.reasoningEffort || source.effort) {
-    out.reasoningEffort = source.reasoningEffort || source.effort;
-  }
-  if (source.apiMode) out.apiMode = source.apiMode;
-  if (source.timeoutMs) out.timeoutMs = source.timeoutMs;
-  if (source.maxTokens) out.maxTokens = source.maxTokens;
-  if (source.contextWindowTokens) out.contextWindowTokens = source.contextWindowTokens;
-  if (source.autoCompact !== undefined) out.autoCompact = source.autoCompact;
-  if (source.compactThresholdRatio !== undefined) out.compactThresholdRatio = source.compactThresholdRatio;
-  if (source.temperature !== undefined) out.temperature = source.temperature;
-  if (source.sendAudioInput !== undefined) out.sendAudioInput = source.sendAudioInput;
-  return out;
 }

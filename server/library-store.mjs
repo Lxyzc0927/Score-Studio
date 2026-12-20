@@ -1,7 +1,7 @@
 /**
- * 本地曲库持久化存储（预置示范曲 + 本地上传曲 + AI 扒谱成品）
+ * 本地曲库持久化存储（预置示范曲与本地乐谱）
  * - 预置曲目目录：public/scores/<id>/
- * - 用户导入与扒谱归档目录：data/library/<id>/
+ * - 用户导入目录：data/library/<id>/
  * - 统一对外返回带完整可访问 URL 的 meta.json 结构，支持总谱、各乐器独立分解谱与回放 MIDI。
  */
 
@@ -174,7 +174,7 @@ export class LibraryStore {
     const presets = this._scanDirectory(this.presetsDir, true).filter((s) => !hidden.has(s.id));
     const userScores = this._scanDirectory(this.libraryDir, false);
 
-    // 预置曲优先（默认钢琴独奏排第一，四重奏排第二），其后按更新时间倒序
+    // 默认钢琴独奏排第一，用户导入的曲目按更新时间倒序排列。
     presets.sort((a, b) => {
       if (a.id === 'five-centimeters-piano') return -1;
       if (b.id === 'five-centimeters-piano') return 1;

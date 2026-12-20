@@ -8,6 +8,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const SYNTH_PRESETS = {
+  soundfont: null,
+  count: 1,
+  presets: [
+    {
+      bank: 0,
+      program: 0,
+      name: 'Astra Harmonic Synth',
+      cnName: '内置谐波合成器',
+      displayName: '内置谐波合成器 · Astra Harmonic Synth',
+      shortLabel: '内置谐波合成器',
+      group: '内置合成器',
+      isPercussion: false,
+      isNativeFl: false,
+      value: 'sf:0:0'
+    }
+  ]
+};
+
 export const SOUNDFONT_CATALOG = [
   {
     id: 'fluidr3-mono-gm',
@@ -77,6 +96,174 @@ export const EXTERNAL_SOUNDFONT_RECOMMENDATIONS = [
   }
 ];
 
+const LOCAL_BRIDGE_META = {};
+
+// GM 0..127 常用中文名对照（用于双语搜索与友好显示）
+const GM_CN_NAMES = {
+  0: '音乐会三角钢琴', 1: '明亮原声钢琴', 2: '电三角钢琴', 3: '酒吧钢琴',
+  4: '罗德斯电钢琴', 5: '合唱电钢琴', 6: '羽管键琴', 7: '击弦古钢琴',
+  8: '钢片琴', 9: '钟琴', 10: '八音盒', 11: '颤音琴',
+  12: '马林巴', 13: '木琴', 14: '管钟', 15: '扬琴',
+  16: '拉杆风琴', 17: '打击风琴', 18: '摇滚风琴', 19: '教堂管风琴',
+  20: '簧风琴', 21: '手风琴', 22: '口琴', 23: '探戈手风琴',
+  24: '古典尼龙弦吉他', 25: '原声钢弦吉他', 26: '爵士电吉他', 27: '清音电吉他',
+  28: '闷音电吉他', 29: '过载电吉他', 30: '失真电吉他', 31: '吉他泛音',
+  32: '原声低音贝斯', 33: '指弹电贝斯', 34: '拨片电贝斯', 35: '无品贝斯',
+  36: '击弦贝斯 1', 37: '击弦贝斯 2', 38: '合成贝斯 1', 39: '合成贝斯 2',
+  40: '独奏小提琴', 41: '中提琴', 42: '大提琴', 43: '低音提琴',
+  44: '弦乐颤音', 45: '弦乐拨奏', 46: '管弦乐竖琴', 47: '定音鼓',
+  48: '管弦乐弦乐群 1', 49: '管弦乐弦乐群 2', 50: '合成弦乐 1', 51: '合成弦乐 2',
+  52: '人声合唱 Ahh', 53: '人声合唱 Ooh', 54: '合成人声', 55: '管弦齐奏',
+  56: '小号', 57: '长号', 58: '大号', 59: '弱音小号',
+  60: '圆号', 61: '铜管群', 62: '合成铜管 1', 63: '合成铜管 2',
+  64: '高音萨克斯', 65: '中音萨克斯', 66: '次中音萨克斯', 67: '上低音萨克斯',
+  68: '双簧管', 69: '英国管', 70: '巴松管', 71: '单簧管',
+  72: '短笛', 73: '长笛', 74: '竖笛', 75: '排箫 / 木管群',
+  76: '吹瓶笛', 77: '尺八', 78: '爱尔兰哨笛', 79: '陶笛',
+  80: '方波主音', 81: '锯齿波主音', 82: '汽笛主音', 83: '气息主音',
+  88: '新时代氛围', 89: '温暖铺底', 91: '人声合唱垫底', 92: '弓弦氛围',
+  98: '水晶钟音', 105: '班卓琴', 107: '古筝 / 十三弦筝', 110: '民族提琴',
+  114: '钢鼓', 115: '木鱼', 116: '太鼓'
+};
+
+// FL 工程原配音色（Kontakt 8 真声多采样 + DirectWave + FLP 校准实录管弦）
+const FL_PROJECT_CN = {
+  'K8 Piano Uno': 'Kontakt 8 · Piano Uno 原声钢琴',
+  'K8 Sordino Vln': 'Kontakt 8 · 弱音小提琴群',
+  'K8 Luminous Chr': 'Kontakt 8 · 圣咏混声合唱',
+  'FL Strings Inner': 'FL 工程 · 内声部弦乐 (DirectWave)',
+  'FL Choir Soprano': 'FL 工程 · 女高音合唱 Ahh',
+  'FL Felt Piano': 'FL 工程 · 羊毛毡柔音钢琴',
+  'FL Glass Crystal': 'FL 工程 · 水晶玻璃钟琴',
+  'FL Arco Strings': 'FL 工程 · 弓弦弦乐群',
+  'FL Upper Divisi': 'FL 工程 · 高音分部弦乐',
+  'FL Cello Bass': 'FL 工程 · 校准大提琴',
+  'FL Double Bass': 'FL 工程 · 校准低音提琴',
+  'FL Concert Harp': 'FL 工程 · 音乐会竖琴',
+  'FL French Horn': 'FL 工程 · 校准圆号',
+  'FL Oboe': 'FL 工程 · 校准双簧管',
+  'FL Bassoon': 'FL 工程 · 校准巴松',
+  'FL Clarinet': 'FL 工程 · 校准单簧管',
+  'FL Flute': 'FL 工程 · 校准长笛',
+  'FL Wind Ensemble': 'FL 工程 · 校准木管合奏',
+  'FL Tin Whistle': 'FL 工程 · 凯尔特哨笛 (4层实录)'
+};
+
+// FL Studio 2026 原厂 26 套乐器的中文说明
+const FL_NATIVE_CN = {
+  'FL Close Grand': 'FL 近场三角钢琴',
+  'FL Stage Grand': 'FL 舞台三角钢琴',
+  'FL Grand Piano': 'FL 经典三角钢琴',
+  'FL Rhodes': 'FL 罗德斯电钢',
+  'FL Electric': 'FL 电钢琴',
+  'FL Classical Gtr': 'FL 古典尼龙吉他',
+  'FL Piezo Guitar': 'FL 压电原声吉他',
+  'FL Jazz Guitar': 'FL 爵士吉他',
+  'FL Strat Pos A': 'FL Strat 电吉他 A',
+  'FL Strat Pos B': 'FL Strat 电吉他 B',
+  'FL Strat Mute': 'FL Strat 闷音吉他',
+  'FL Pignose Gtr': 'FL Pignose 过载吉他',
+  'FL Picked Humb': 'FL 双线圈失真吉他',
+  'FL Strat Tremelo': 'FL Strat 颤音吉他',
+  'FL Acoustic Bass': 'FL 原声木贝斯',
+  'FL Ibanez Bass': 'FL Ibanez 电贝斯',
+  'FL Classic 80': 'FL Classic 80 贝斯',
+  'FL Temptated Bass': 'FL 无品贝斯',
+  'FL Slap Bass': 'FL 击弦贝斯',
+  'FL Strings Solo': 'FL 独奏弦乐',
+  'FL Strings Sect': 'FL 管弦乐弦乐群',
+  'FL STR Ensemble': 'FL 弦乐合奏 (SF2)',
+  'FL Choir Ahh': 'FL 女声合唱 Ahh',
+  'FL Choir Ooh': 'FL 人声合唱 Ooh',
+  'FL Brass Section': 'FL 管弦乐铜管群',
+  'FL Woodwind Sect': 'FL 管弦乐木管群'
+};
+
+function classifyPresetGroup(bank, program, name, isNativeFl, isFlProject) {
+  if (isFlProject) return 'FL 工程原配音色（Kontakt 8 + 实录管弦）';
+  if (isNativeFl) return 'FL Studio 2026 原厂直出';
+  if (bank === 128) return '打击乐与鼓组';
+  if (bank > 0) return `扩展音色 Bank ${bank}`;
+  if (program <= 7) return '钢琴与键盘';
+  if (program <= 15) return '色彩打击乐';
+  if (program <= 23) return '风琴与手风琴';
+  if (program <= 31) return '吉他与拨弦';
+  if (program <= 39) return '贝斯';
+  if (program <= 55) return '弦乐与合唱';
+  if (program <= 63) return '铜管';
+  if (program <= 79) return '木管与哨笛';
+  if (program <= 103) return '合成音色与氛围';
+  return '民族与特殊乐器';
+}
+
+function parseSfPhdrPresets(filePath) {
+  const buf = fs.readFileSync(filePath);
+  function findChunk(start, end, target) {
+    let p = start;
+    while (p + 8 <= end) {
+      const id = buf.toString('ascii', p, p + 4);
+      const sz = buf.readUInt32LE(p + 4);
+      if (id === target) return { off: p + 8, sz };
+      if (id === 'RIFF' || id === 'LIST') {
+        const r = findChunk(p + 12, Math.min(end, p + 8 + sz), target);
+        if (r) return r;
+      }
+      p += 8 + sz + (sz % 2);
+    }
+    return null;
+  }
+  const phdr = findChunk(0, buf.length, 'phdr');
+  if (!phdr || phdr.sz < 76) return [];
+
+  const presets = [];
+  for (let i = 0; i + 38 <= phdr.sz - 38; i += 38) {
+    const o = phdr.off + i;
+    const raw = buf.subarray(o, o + 20);
+    const z = raw.indexOf(0);
+    const name = raw.subarray(0, z >= 0 ? z : 20).toString('latin1').trim();
+    const program = buf.readUInt16LE(o + 20);
+    const bank = buf.readUInt16LE(o + 22);
+    if (!name || name === 'EOP') continue;
+    const isPercussion = bank === 128;
+    const isFlProject = Boolean(FL_PROJECT_CN[name]);
+    const isNativeFl = Boolean(FL_NATIVE_CN[name]);
+    const cnName = isFlProject
+      ? FL_PROJECT_CN[name]
+      : isNativeFl
+      ? FL_NATIVE_CN[name]
+      : isPercussion
+      ? (program === 0 ? '标准爵士鼓组' : `鼓组 #${program}`)
+      : bank === 0
+      ? (GM_CN_NAMES[program] || '')
+      : '';
+    const group = classifyPresetGroup(bank, program, name, isNativeFl, isFlProject);
+    presets.push({
+      bank,
+      program,
+      name,
+      cnName,
+      displayName: cnName ? `${cnName} · ${name}` : name,
+      shortLabel: isFlProject ? cnName.replace(/^FL 工程\s*·\s*/, '') : (isNativeFl ? cnName : (cnName || name)),
+      group,
+      isPercussion,
+      isFlProject,
+      isNativeFl,
+      value: isPercussion ? `perc:${program}` : `sf:${bank}:${program}`
+    });
+  }
+
+  // 排序：FL 工程原配置顶 -> FL 原厂置顶 -> Bank 0 (0..127) -> 扩展 Bank -> 鼓组 Bank 128
+  presets.sort((a, b) => {
+    if (a.isFlProject !== b.isFlProject) return a.isFlProject ? -1 : 1;
+    if (a.isNativeFl !== b.isNativeFl) return a.isNativeFl ? -1 : 1;
+    if (a.isPercussion !== b.isPercussion) return a.isPercussion ? 1 : -1;
+    if (a.bank !== b.bank) return a.bank - b.bank;
+    return a.program - b.program;
+  });
+
+  return presets;
+}
+
 export class SoundFontManager {
   constructor(rootDir) {
     this.rootDir = rootDir;
@@ -85,6 +272,50 @@ export class SoundFontManager {
 
     /** @type {Map<string, { promise: Promise<object>, progress: object, subscribers: Set<import('node:http').ServerResponse> }>} */
     this.activeDownloads = new Map();
+    /** @type {Map<string, { mtimeMs: number, size: number, presets: Array<object> }>} */
+    this._presetCache = new Map();
+  }
+
+  /**
+   * 读取指定已安装 SoundFont (.sf2 / .sf3) 内部的全部真实预置乐器（按 mtime + size 缓存）
+   */
+  getSoundFontPresets(fileOrId) {
+    const installed = this.scanInstalled();
+    const target = String(fileOrId || '').trim();
+    const match =
+      installed.find(
+        (s) =>
+          s.fileName.toLowerCase() === target.toLowerCase() ||
+          s.id.toLowerCase() === target.toLowerCase() ||
+          s.url === target
+      ) || null;
+
+    if (!match) {
+      return null;
+    }
+
+    const fullPath = path.join(this.soundfontsDir, match.fileName);
+    const stat = fs.statSync(fullPath);
+    const cached = this._presetCache.get(match.fileName);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      return {
+        soundfont: match,
+        count: cached.presets.length,
+        presets: cached.presets
+      };
+    }
+
+    const presets = parseSfPhdrPresets(fullPath);
+    this._presetCache.set(match.fileName, {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      presets
+    });
+    return {
+      soundfont: match,
+      count: presets.length,
+      presets
+    };
   }
 
   /**
@@ -107,23 +338,35 @@ export class SoundFontManager {
       const catalogMatch = SOUNDFONT_CATALOG.find(
         (c) => c.fileName.toLowerCase() === entry.name.toLowerCase()
       );
+      const bridgeMatch = LOCAL_BRIDGE_META[entry.name.toLowerCase()] || null;
 
       installed.push({
-        id: catalogMatch ? catalogMatch.id : `custom-${entry.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`,
-        name: catalogMatch ? catalogMatch.name : entry.name.replace(/\.(sf2|sf3)$/i, ''),
+        id:
+          catalogMatch?.id ||
+          bridgeMatch?.id ||
+          `custom-${entry.name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`,
+        name:
+          catalogMatch?.name ||
+          bridgeMatch?.name ||
+          entry.name.replace(/\.(sf2|sf3)$/i, ''),
         fileName: entry.name,
         format: ext.slice(1),
         sizeBytes: stat.size,
         sizeLabel: `${(stat.size / (1024 * 1024)).toFixed(2)} MB`,
-        license: catalogMatch ? catalogMatch.license : 'Custom Local SoundFont',
-        isDefault: Boolean(catalogMatch?.isDefault),
-        isCustom: !catalogMatch,
+        license: catalogMatch?.license || bridgeMatch?.license || 'Custom Local SoundFont',
+        source: bridgeMatch?.source || (catalogMatch ? 'catalog' : 'custom'),
+        isDefault: Boolean(catalogMatch?.isDefault || bridgeMatch?.preferDefault),
+        preferDefault: Boolean(bridgeMatch?.preferDefault),
+        priority: Number(bridgeMatch?.priority || 0),
+        isCustom: !catalogMatch && !bridgeMatch,
         url: `/soundfonts/${encodeURIComponent(entry.name)}`,
         updatedAt: stat.mtime.toISOString()
       });
     }
 
     installed.sort((a, b) => {
+      if ((b.priority || 0) !== (a.priority || 0)) return (b.priority || 0) - (a.priority || 0);
+      if (Boolean(a.preferDefault) !== Boolean(b.preferDefault)) return a.preferDefault ? -1 : 1;
       if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
@@ -161,7 +404,10 @@ export class SoundFontManager {
     });
 
     const defaultSoundFont =
-      installed.find((i) => i.isDefault) || installed[0] || null;
+      installed.find((i) => i.preferDefault) ||
+      installed.find((i) => i.isDefault) ||
+      installed[0] ||
+      null;
 
     return {
       soundfontsDir: 'soundfonts',

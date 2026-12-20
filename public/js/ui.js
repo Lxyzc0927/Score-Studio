@@ -1,29 +1,31 @@
 import {
-  compactChatSession,
-  createChatSession,
   deleteScore,
   downloadSoundFont,
-  getAiConfig,
-  getChatSession,
-  getHealth,
+  getFlStudioStatus,
   getInstruments,
   getScoreLibrary,
+  getSoundFontPresets,
   getSoundFonts,
-  interruptTranscribe,
-  listAiModels,
-  removeChatAttachment,
-  restorePresetScores,
-  startTranscribe,
-  steerTranscribe,
-  stopChatSession,
-  streamChatMessage,
-  subscribeTranscribe,
-  testAiConnection,
-  updateAiConfig,
-  uploadChatAttachment,
+  getVstStatus,
+  launchFlStudio,
+  openScoreInFlStudio,
+  openVstEditor,
+  syncFlStudioSoundFont,
+  testVstNote,
   uploadScoreFile,
+  webEdition,
 } from "./api.js";
 import { GM_INSTRUMENT_GROUPS } from "./gm-instruments.js";
+import { setupControlHints } from "./control-hints.js";
+import { setupScoreNavigation } from "./score-navigation.js";
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
 
 function sanitizeOriginSubtitle(value) {
   const s = String(value ?? "").trim();
@@ -31,7 +33,7 @@ function sanitizeOriginSubtitle(value) {
   if (
     /^(?:无|暂无|未知|不详|单曲|独立单曲|原创|原创单曲|纯音乐|器乐曲|钢琴曲|未标注)$/i.test(s) ||
     /^(?:none|n\/a|na|null|undefined|unknown|single|original|original\s+single|standalone|untitled|-+|—+)$/i.test(s) ||
-    /^(?:imported\s+midi|local\s+dsp(?:\s+baseline)?(?:\s+transcription)?|本地声学初稿|ai\s*扒谱|ai\s*编配|ai\s*transcription)$/i.test(s)
+    /^imported\s+midi$/i.test(s)
   ) {
     return "";
   }
@@ -44,7 +46,7 @@ function sanitizeCreditName(value) {
   if (
     /^(?:无|暂无|未知|不详|佚名|未标注|无改编|原曲|无编曲)$/i.test(s) ||
     /^(?:none|n\/a|na|null|undefined|unknown|unknown\s+composer|unknown\s+arranger|anonymous|-+|—+)$/i.test(s) ||
-    /^(?:astra\s+local\s+dsp|astra\s+score\s+studio|local\s+dsp|ai\s*扒谱|ai\s*编配)$/i.test(s) ||
+    /^astra\s+score\s+studio$/i.test(s) ||
     /\/\s*astra\s+score\s+studio$/i.test(s)
   ) {
     return "";
@@ -59,6 +61,7 @@ export function fitStage() {
   stage.style.transform = `scale(${scale})`;
   stage.style.left = `${(window.innerWidth - 1280 * scale) / 2}px`;
   stage.style.top = `${(window.innerHeight - 720 * scale) / 2}px`;
+  document.getElementById("stageTools").style.setProperty("--tools-scale", Math.max(1, scale));
 }
 
 function fmtTime(seconds) {
@@ -69,10 +72,11 @@ function fmtTime(seconds) {
 function fmtKeySignature(ks) {
   if (!ks) return "A major";
   if (typeof ks === "string") return ks;
-  const sharpMaj = ["C", "G", "D", "A", "E", "B", "F#", "C#"];
-  const flatMaj = ["C", "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb"];
-  const f = Number(ks.fifths ?? 0);
-  const name = f >= 0 ? sharpMaj[Math.min(7, f)] : flatMaj[Math.min(7, -f)];
+  // 同一调号对应的大小调主音不同，例如一个降号对应 F 大调或 D 小调。
+  const names = ks.mode === "minor"
+    ? ["Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#"]
+    : ["Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#"];
+  const name = names[7 + Math.max(-7, Math.min(7, Number(ks.fifths) || 0))];
   return `${name} ${ks.mode || "major"}`;
 }
 
@@ -88,14 +92,21 @@ const ICON_VOL_ON = '<path d="M7.5 2.6 4.2 5.4H2v5.2h2.2l3.3 2.8z"/><path d="M10
 const ICON_VOL_LOW = '<path d="M7.5 2.6 4.2 5.4H2v5.2h2.2l3.3 2.8z"/><path d="M10.4 5.8a3 3 0 0 1 0 4.4"/>';
 const ICON_VOL_OFF = '<path d="M7.5 2.6 4.2 5.4H2v5.2h2.2l3.3 2.8z"/><path d="M10.5 6 14 10M14 6l-3.5 4"/>';
 
-export function setupUI({ transport, audio, meta, onLoadScore }) {
+export function setupUI({ transport, audio, view, meta, activePartSlug = null, onLoadScore }) {
   const $ = (id) => document.getElementById(id);
+  if (webEdition) {
+    $("uploadHint").textContent = "网页版提供示范乐谱。请使用本地版导入和管理自己的曲目。";
+  }
+  const showPosition = setupControlHints($("controlHint"));
+  const scoreNavigation = setupScoreNavigation({ view, transport, rangeEl: $("scoreRange"), showPosition, fmtTime });
 
   let currentMeta = meta;
   let currentPartSlug = null;
   let gmCatalog = [];
+  let partVstPresets = [];
+  let gmPresets = [];
   let tickEls = [];
-  let currentLibrary = { scores: [], hiddenPresetsCount: 0, hiddenPresets: [] };
+  let currentLibrary = { scores: [] };
   let pendingDeleteId = null;
   let deletingScoreId = null;
 
@@ -110,7 +121,8 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   // ---------- 动态刷新顶部元信息、进度条段落刻度与分谱混音 UI ----------
   function renderScoreHeaderAndTicks(scoreMeta, activePartSlug = null) {
     currentMeta = scoreMeta;
-    currentPartSlug = activePartSlug;
+    currentPartSlug = scoreMeta.parts?.length > 1 ? activePartSlug : null;
+    manualLivePedal = false;
 
     const isEmpty = Boolean(scoreMeta?.isEmpty);
     const emptyBanner = $("scoreEmpty");
@@ -167,15 +179,6 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     $("mixTime").textContent = isEmpty ? "—" : fmtTimeSignature(scoreMeta.timeSignature);
     $("mixBars").textContent = `${totalBars} 小节`;
 
-    if (isEmpty && currentLibrary.hiddenPresetsCount === 0) {
-      getScoreLibrary().then((lib) => {
-        currentLibrary = lib;
-        syncRestoreButtons();
-      });
-    } else {
-      syncRestoreButtons();
-    }
-
     // 重建进度条段落刻度线（支持悬停提示段落名、点击跳转段落）
     const tickWrap = $("ticks");
     tickWrap.innerHTML = "";
@@ -188,7 +191,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       const el = document.createElement("div");
       el.className = "tick";
       el.style.left = `${(t / transport.total) * 100}%`;
-      el.title = `${s.label || s.name || ""} (第 ${startMeasure} 小节)`;
+      el.dataset.hint = `${s.label || s.name || ""} (第 ${startMeasure} 小节)`;
       el.addEventListener("pointerdown", (ev) => {
         ev.stopPropagation();
         transport.seek(t);
@@ -212,7 +215,6 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     if (currentMeta?.isEmpty) {
       soloWrap.style.display = "none";
       soloToggle.checked = false;
-      audio.setSoloViewedPart(null);
       return;
     }
     const parts = currentMeta.parts || [];
@@ -220,6 +222,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const makePill = (label, slug) => {
       const btn = document.createElement("button");
       btn.className = "pill" + (currentPartSlug === slug ? " is-active" : "");
+      btn.setAttribute("aria-pressed", String(currentPartSlug === slug));
       btn.textContent = label;
       btn.addEventListener("click", async () => {
         if (currentPartSlug === slug) return;
@@ -235,22 +238,77 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       }
     }
 
-    const viewingSingleOfMulti = parts.length > 1 && Boolean(currentPartSlug);
+    const viewingSingleOfMulti = parts.length > 1 && Boolean(transport.viewedPartId);
     soloWrap.style.display = viewingSingleOfMulti ? "flex" : "none";
-    if (!viewingSingleOfMulti) {
-      soloToggle.checked = false;
-      audio.setSoloViewedPart(null);
-    }
+    soloToggle.checked = viewingSingleOfMulti && Boolean(transport.soloViewedPartId);
   }
 
   $("soloViewToggle").addEventListener("change", (e) => {
-    const activePart = (currentMeta.parts || []).find((p) => p.slug === currentPartSlug);
-    audio.setSoloViewedPart(e.target.checked && activePart ? activePart.id : null);
+    manualLivePedal = false;
+    transport.setViewedPartId(transport.viewedPartId, e.target.checked);
+    renderEnsemblePanel();
   });
+
+  const ensemble = audio.ensemble;
+  function renderEnsemblePanel() {
+    const panel = $("ensemblePanel");
+    const indicator = $("ensembleIndicator");
+    const multi = audio.parts.size > 1;
+    panel.hidden = !multi;
+    indicator.hidden = !multi;
+    if (!multi) return;
+    const count = ensemble.routes.size;
+    const base = audio.parts.size - count;
+    const label = count ? count + " 路 VST3" + (base ? " · " + base + " 路音库" : "") : "分声部配器";
+    const status = ensemble.busy ? "正在载入 " + ensemble.requested.size + " 路音源" :
+      ensemble.error ? "检查声部音源" : label;
+    const mode = transport.soloViewedPartId ? "分谱独奏" : "分谱带伴奏";
+    indicator.textContent = transport.viewedPartId ? mode + " · " + status : status;
+    $("ensembleTitle").textContent = status;
+    for (const el of [panel, indicator]) {
+      el.classList.toggle("is-loading", ensemble.busy);
+      el.classList.toggle("is-error", Boolean(ensemble.error));
+    }
+    $("ensembleMessage").textContent = ensemble.error ||
+      (ensemble.busy ? "正在准备本机音源。现在就可以用音库预听。" :
+      "每行可单独选择音库或 VST3 预设。点乐器名可用下方键盘试奏。");
+    $("ensembleRetry").hidden = !ensemble.error;
+    $("ensembleRestore").hidden = !ensemble.defaults.size;
+    $("ensembleRestore").disabled = ensemble.busy;
+    $("ensembleLocal").disabled = ensemble.busy || (!count && !ensemble.error);
+  }
+  function selectTarget(id) {
+    const p = audio.parts.get(id);
+    if (!p) return;
+    audio.ensembleTarget = id;
+    syncStageInstrumentToPart(p.slug);
+    stageInstBtn.dataset.hint = p.name + " · 键盘试奏";
+    for (const button of $("mixerList").querySelectorAll("[data-target]")) {
+      button.closest(".part-row").classList.toggle("is-target", button.dataset.target === id);
+    }
+  }
+  $("ensembleIndicator").addEventListener("click", () => openDrawer("mix"));
+  $("ensembleRestore").addEventListener("click", () => {
+    transport.pause();
+    ensemble.apply(ensemble.defaults);
+  });
+  $("ensembleLocal").addEventListener("click", () => {
+    transport.pause();
+    ensemble.apply(new Map());
+  });
+  $("ensembleRetry").addEventListener("click", () => {
+    transport.pause();
+    ensemble.apply(ensemble.requested);
+  });
+  ensemble.notify = () => {
+    renderMixerRows();
+    if (!ensemble.busy && audio.parts.size > 1) selectTarget(audio.ensembleTarget);
+  };
 
   function renderMixerRows() {
     const list = $("mixerList");
     if (!list) return;
+    renderEnsemblePanel();
     list.innerHTML = "";
     if (currentMeta?.isEmpty) {
       list.innerHTML = '<p class="drawer__hint">当前未加载曲目。</p>';
@@ -274,10 +332,10 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
             <span class="part-sub">${item.sub}</span>
           </div>
           <div class="part-controls">
-            <button class="mini-btn ${audio.handMuted[item.hand] ? "is-mute" : ""}" data-hmute="${item.hand}" title="静音">M</button>
-            <button class="mini-btn ${audio.handSolo[item.hand] ? "is-solo" : ""}" data-hsolo="${item.hand}" title="独奏">S</button>
+            <button class="mini-btn ${audio.handMuted[item.hand] ? "is-mute" : ""}" data-hmute="${item.hand}" data-hint="静音" aria-label="静音${item.name}">M</button>
+            <button class="mini-btn ${audio.handSolo[item.hand] ? "is-solo" : ""}" data-hsolo="${item.hand}" data-hint="独奏" aria-label="独奏${item.name}">S</button>
           </div>
-          <input class="part-vol" type="range" min="0" max="100" value="${Math.round((audio.volume[item.hand] ?? 0.82) * 100)}" data-hvol="${item.hand}">
+          <input class="part-vol" type="range" min="0" max="100" value="${Math.round((audio.volume[item.hand] ?? 0.82) * 100)}" aria-label="${item.name} 音量" data-hvol="${item.hand}">
         `;
         list.appendChild(row);
       }
@@ -306,13 +364,40 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       return;
     }
 
-    // 多乐器合奏：为每个声部提供 M / S / 音量 / GM 音色下拉替换
+    // 若曲目带有 FL 工程原配音库（如 Moonlight），在混音列表顶部提供一键匹配状态条
+    if (currentMeta?.preferredSoundFont) {
+      const isMatched = audio.soundFontUrl === currentMeta.preferredSoundFont;
+      const bar = document.createElement("div");
+      bar.className = `fl-match-bar${isMatched ? " is-matched" : ""}`;
+      bar.innerHTML = isMatched
+        ? `<div class="fl-match-bar__text"><strong>✓ 已匹配 FL 工程原配音色</strong><span>${currentMeta.flProject || "FL 工程"} · Kontakt 8 + DirectWave + 实录管弦</span></div>
+           <button class="btn btn--sm" type="button" id="btnResetFlMatch">重置默认配比</button>`
+        : `<div class="fl-match-bar__text"><strong>检测到对应 FL 工程原配音色</strong><span>${currentMeta.flProject || "FL 工程"} · 15 声部 Kontakt 8 / 实录管弦</span></div>
+           <button class="btn btn--sm" type="button" id="btnApplyFlMatch">一键匹配音色</button>`;
+      list.appendChild(bar);
+      bar.querySelector("#btnApplyFlMatch, #btnResetFlMatch")?.addEventListener("click", () => {
+        applyFlProjectMatch();
+      });
+    }
+
+    // 同一插件的各个预设可能具有相同的 GM 程序号，必须用目录中的完整 ID 分配。
+    const banks = new Map();
+    for (const pr of partVstPresets) {
+      if (!pr.ready) continue;
+      const group = pr.pluginId === "kontakt8" ? "Kontakt 8 · " + pr.library : pr.library;
+      if (!banks.has(group)) banks.set(group, []);
+      banks.get(group).push(pr);
+    }
+    const groupedVst = [...banks].map(([name, presets]) =>
+      '<optgroup label="' + escapeHtml(name) + '">' + presets.map((pr) =>
+        '<option value="' + escapeHtml(pr.value) + '">' + escapeHtml(pr.displayName || pr.name) + '</option>'
+      ).join("") + '</optgroup>').join("");
     for (const p of parts) {
       const state = audio.parts.get(p.id) || {
         id: p.id,
         channel: p.channel ?? 0,
         program: p.gmProgram ?? 0,
-        volume: 0.85,
+        volume: p.defaultVolume ?? 0.85,
         muted: false,
         solo: false,
         isPercussion: Boolean(p.isPercussion),
@@ -323,34 +408,57 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
       const gmOpts = state.isPercussion
         ? '<option value="0">GM Ch10 标准爵士鼓组</option>'
-        : (gmCatalog.length
-            ? gmCatalog.filter((g) => !g.isPercussion)
-            : [
-                { program: 0, name: "音乐会三角钢琴" },
-                { program: 40, name: "小提琴" },
-                { program: 42, name: "大提琴" },
-                { program: 73, name: "长笛" },
-              ]
-          )
-            .map(
-              (g) =>
-                `<option value="${g.program}" ${g.program === state.program ? "selected" : ""}>GM ${g.program} · ${g.name}</option>`
-            )
-            .join("");
+        : (gmPresets.length > 1
+            ? gmPresets
+                .filter((g) => !g.isPercussion && g.bank === 0)
+                .map(
+                  (g) =>
+                    `<option value="${g.program}" ${g.program === state.program ? "selected" : ""}>P${g.program} · ${escapeHtml(g.cnName ? `${g.cnName} (${g.name})` : g.name)}</option>`
+                )
+                .join("")
+            : (gmCatalog.length
+                ? gmCatalog.filter((g) => !g.isPercussion)
+                : [
+                    { program: 0, name: "音乐会三角钢琴" },
+                    { program: 40, name: "小提琴" },
+                    { program: 42, name: "大提琴" },
+                    { program: 73, name: "长笛" },
+                  ]
+              )
+                .map(
+                  (g) =>
+                    `<option value="${g.program}" ${g.program === state.program ? "selected" : ""}>GM ${g.program} · ${escapeHtml(g.name)}</option>`
+                )
+                .join(""));
 
+      const assigned = ensemble.routes.get(p.id);
+      const preset = partVstPresets.find((v) => v.value === assigned);
+      const synthName = assigned ? ({ kontakt8: "Kontakt 8", agml: "Ample Guitar", abpl: "Ample Bass" }[assigned.split(":")[1]] || "VST3") : "GM " + state.program;
+      row.classList.toggle("is-vst", Boolean(assigned));
+      row.classList.toggle("is-target", audio.ensembleTarget === p.id);
       row.innerHTML = `
-        <span class="part-dot" style="background:${p.color || "#b93b5d"}"></span>
+        <span class="part-dot"></span>
         <div class="part-info">
-          <span class="part-name">${p.name || p.slug}</span>
-          <span class="part-sub">Ch ${state.channel + 1}${state.isPercussion ? " · Percussion" : ` · GM ${state.program}`}</span>
+          <button type="button" class="part-name" data-target="${escapeHtml(p.id)}" data-hint="设为键盘试奏声部">${escapeHtml(p.name || p.slug)}</button>
+          <span class="part-sub">Ch ${state.channel + 1} · ${synthName}</span>
         </div>
         <div class="part-controls">
-          <button class="mini-btn ${state.muted ? "is-mute" : ""}" data-pmute="${p.id}" title="静音">M</button>
-          <button class="mini-btn ${state.solo ? "is-solo" : ""}" data-psolo="${p.id}" title="独奏">S</button>
+          <button class="mini-btn ${state.muted ? "is-mute" : ""}" data-pmute="${escapeHtml(p.id)}" data-hint="静音" aria-label="静音${escapeHtml(p.name || p.slug)}" aria-pressed="${state.muted}">M</button>
+          <button class="mini-btn ${state.solo ? "is-solo" : ""}" data-psolo="${escapeHtml(p.id)}" data-hint="独奏" aria-label="独奏${escapeHtml(p.name || p.slug)}" aria-pressed="${state.solo}">S</button>
         </div>
-        <input class="part-vol" type="range" min="0" max="100" value="${Math.round(state.volume * 100)}" data-pvol="${p.id}">
-        <select class="part-gm" data-pgm="${p.id}" ${state.isPercussion ? "disabled" : ""}>${gmOpts}</select>
+        <input class="part-vol" type="range" min="0" max="100" value="${Math.round(state.volume * 100)}" aria-label="${escapeHtml(p.name || p.slug)} 音量" data-pvol="${escapeHtml(p.id)}">
+        <select class="part-gm" aria-label="${escapeHtml(p.name || p.slug)} 音色" data-pgm="${escapeHtml(p.id)}" ${ensemble.busy ? "disabled" : ""}>
+          <optgroup label="当前音库 · GM">${gmOpts}</optgroup>${groupedVst}
+        </select>
       `;
+      row.querySelector(".part-dot").style.backgroundColor = p.color || "#b93b5d";
+      const menu = row.querySelector("select");
+      if (assigned && !preset) menu.add(new Option(ensemble.names?.get(p.id) || synthName, assigned));
+      if (!assigned && !Array.from(menu.options).some((o) => o.value === String(state.program))) {
+        menu.add(new Option("GM " + state.program + " · " + p.name, String(state.program)), 0);
+      }
+      menu.value = assigned || String(state.isPercussion ? 0 : state.program);
+      row.querySelector(".part-name").addEventListener("click", () => selectTarget(p.id));
       list.appendChild(row);
     }
 
@@ -358,16 +466,20 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       btn.addEventListener("click", () => {
         const id = btn.dataset.pmute;
         const cur = audio.parts.get(id);
-        if (cur) audio.setPartState(id, { muted: !cur.muted });
-        renderMixerRows();
+        if (!cur) return;
+        audio.setPartState(id, { muted: !cur.muted });
+        btn.classList.toggle("is-mute", cur.muted);
+        btn.setAttribute("aria-pressed", String(cur.muted));
       });
     });
     list.querySelectorAll("[data-psolo]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.psolo;
         const cur = audio.parts.get(id);
-        if (cur) audio.setPartState(id, { solo: !cur.solo });
-        renderMixerRows();
+        if (!cur) return;
+        audio.setPartState(id, { solo: !cur.solo });
+        btn.classList.toggle("is-solo", cur.solo);
+        btn.setAttribute("aria-pressed", String(cur.solo));
       });
     });
     list.querySelectorAll("[data-pvol]").forEach((inp) => {
@@ -376,8 +488,17 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       });
     });
     list.querySelectorAll("[data-pgm]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        audio.setPartState(sel.dataset.pgm, { program: Number(sel.value) });
+      sel.addEventListener("change", async () => {
+        const id = sel.dataset.pgm;
+        const value = sel.value;
+        const isVst = value.startsWith("vst:");
+        if (isVst || ensemble.routes.has(id)) {
+          transport.pause();
+          const changed = await ensemble.change(id, isVst ? value : null);
+          if (!changed) return;
+        }
+        if (!isVst) audio.setPartState(id, { bank: 0, program: Number(value) });
+        selectTarget(id);
         renderMixerRows();
       });
     });
@@ -398,71 +519,509 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     });
   });
 
-  // ---------- Layer 3 · 延音踏板后的乐器音色选择器（支持音色库全分类乐器实时弹奏） ----------
-  const stageInstSelect = $("stageInstrument");
-  function populateStageInstruments(extraItems = []) {
-    if (!stageInstSelect) return;
-    const prevVal = stageInstSelect.value || "gm:0";
-    stageInstSelect.innerHTML = "";
-    const seen = new Set();
+  // ---------- Layer 3 · 延音踏板后的可搜索动态音库乐器选择器 ----------
+  const stageInstWrap = $("stageInstWrap");
+  const stageInstBtn = $("stageInstBtn");
+  const stageInstLabel = $("stageInstrumentLabel");
+  const stageInstPopover = $("stageInstPopover");
+  const stageInstSfName = $("stageInstSfName");
+  const stageInstCount = $("stageInstCount");
+  const stageInstSearch = $("stageInstSearch");
+  const stageInstList = $("stageInstList");
 
+  let activeSfPresets = [];
+  let activeSfTitle = "当前音库";
+  let activeBankUrl = "";
+  let activeVstUnlinkedCount = 0;
+  let stageNoticeText = "";
+  let stageSelectionVersion = 0;
+  let catalogVersion = 0;
+  let editorPollTimer = null;
+  let selectedStagePresetValue = "sf:0:0";
+  let filteredStagePresets = [];
+  let focusedStageIdx = -1;
+
+  audio.onVstUnavailable = () => {
+    selectedStagePresetValue = "";
+    stageNoticeText = "本机音源已断开或被其他页面切换，已恢复本地播放。可重新选择音色。";
+    updateStageInstTrigger(null, "本地播放 · 重新选择音色");
+    renderStageInstList(stageInstSearch?.value);
+    if ($("vstHostHint")) $("vstHostHint").textContent = stageNoticeText;
+    if (transport.playing) transport.syncScheduleHead();
+  };
+
+  function buildFallbackPresets() {
+    const out = [];
     for (const grp of GM_INSTRUMENT_GROUPS) {
-      const og = document.createElement("optgroup");
-      og.label = grp.group;
       for (const item of grp.items) {
-        const val = item.isPercussion ? `perc:${item.program}` : `gm:${item.program}`;
-        seen.add(val);
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = item.name;
-        og.appendChild(opt);
+        const isPercussion = Boolean(item.isPercussion);
+        const bank = isPercussion ? 128 : 0;
+        const program = Number(item.program || 0);
+        out.push({
+          bank,
+          program,
+          name: item.name,
+          cnName: item.name,
+          displayName: item.name,
+          shortLabel: item.name,
+          group: grp.group,
+          isPercussion,
+          isNativeFl: false,
+          value: isPercussion ? `perc:${program}` : `sf:0:${program}`,
+        });
       }
-      stageInstSelect.appendChild(og);
+    }
+    return out;
+  }
+
+  function findPresetBySelection(presets, val) {
+    if (!presets.length) return null;
+    const exact = presets.find((p) => p.value === val);
+    if (exact) return exact;
+    if (val && val.startsWith("sf:")) {
+      const parts = val.split(":");
+      const prog = Number(parts[2] || 0);
+      const sameProg = presets.find((p) => !p.isPercussion && p.bank === 0 && p.program === prog);
+      if (sameProg) return sameProg;
+    }
+    return presets[0];
+  }
+
+  function updateStageInstTrigger(preset, customText = "") {
+    if (!stageInstLabel) return;
+    if (customText) {
+      stageInstLabel.textContent = customText;
+      if (stageInstBtn) stageInstBtn.dataset.hint = customText;
+      return;
+    }
+    stageInstLabel.textContent = preset ? (preset.shortLabel || preset.name) : "内置谐波合成器";
+    if (stageInstBtn && preset) {
+      stageInstBtn.dataset.hint = `当前音色 · ${preset.displayName || preset.name}`;
+    }
+  }
+
+  function startVstEditorPolling() {
+    if (editorPollTimer) clearInterval(editorPollTimer);
+    let ticks = 0;
+    editorPollTimer = setInterval(async () => {
+      ticks++;
+      if (ticks > 360) {
+        clearInterval(editorPollTimer);
+        editorPollTimer = null;
+        return;
+      }
+      const st = await getVstStatus();
+      if (st) renderVstHostPanel(st);
+      if (st && !st.editorOpen) {
+        clearInterval(editorPollTimer);
+        editorPollTimer = null;
+        stageNoticeText = "Kontakt 8 窗口已关闭，若您加载了新音色已自动收藏为永久「直出」预设！";
+        if (activeBankUrl && activeBankUrl.startsWith("vst:")) {
+          await refreshSoundFontPresets(activeBankUrl);
+        }
+        const sfData = await getSoundFonts();
+        if (sfData) renderSoundFontPanel(sfData);
+      }
+    }, 1200);
+  }
+
+  async function selectStagePreset(preset, { close = true } = {}) {
+    if (!preset || (audio.parts.size > 1 && ensemble.busy)) return;
+    const target = audio.parts.size > 1 ? audio.parts.get(audio.ensembleTarget) : null;
+    const version = ++stageSelectionVersion;
+
+    // 本机 VST3 / Kontakt 8 音色热切换（免开 FL Studio）
+    if (preset.isVst) {
+      const bankId = activeBankUrl && activeBankUrl.startsWith("vst:")
+        ? activeBankUrl
+        : `vst:${preset.pluginId || "kontakt8"}`;
+      const hint = $("vstHostHint");
+      const sfHint = $("soundfontHint");
+      const labelShort = preset.shortLabel || preset.name;
+      updateStageInstTrigger(preset, `载入 ${labelShort}…`);
+      if (!target) {
+        stageNoticeText = `正在载入「${labelShort}」。可继续播放，也可改选其他音色。`;
+        renderStageInstList(stageInstSearch?.value);
+      }
+      if (hint) {
+        hint.textContent = preset.ready
+          ? `正在载入「${preset.displayName}」…`
+          : `正在免开 FL Studio 弹出 Kontakt 8 窗口以便载入并收藏「${preset.name}」…`;
+      }
+      if (sfHint) sfHint.textContent = hint ? hint.textContent : `正在载入 ${labelShort}…`;
+      try {
+        if (audio.parts.size > 1) transport.pause();
+        const res = await audio.useVstPreset(bankId, preset.value);
+        if (version !== stageSelectionVersion || !res) return;
+        if (res?.status) renderVstHostPanel(res.status);
+        if (res?.needsEditorPick) {
+          updateStageInstTrigger(null, "等待选择音色");
+          stageNoticeText = res.message || `请在弹出的 Kontakt 8 窗口中双击「${preset.name}」，关闭窗口后将自动收藏为永久直出音色。`;
+          if (hint) hint.textContent = stageNoticeText;
+          if (sfHint) sfHint.textContent = stageNoticeText;
+          renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+          startVstEditorPolling();
+        } else {
+          selectedStagePresetValue = preset.value;
+          updateStageInstTrigger(preset);
+          if (!target && transport.playing) transport.syncScheduleHead();
+          stageNoticeText = "";
+          const sec = res?.elapsedSec != null ? ` (${res.elapsedSec}s)` : "";
+          const okMsg = res.partName ? `已给${res.partName}分配「${preset.displayName}」，其余声部保持原配器。` :
+            `已载入「${preset.displayName}」${sec}，可以弹奏键盘或按空格播放。`;
+          if (hint) hint.textContent = okMsg;
+          if (sfHint) sfHint.textContent = okMsg;
+          if (close) closeStageInstPopover();
+          else renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+        }
+      } catch (err) {
+        if (version !== stageSelectionVersion) return;
+        if (target) selectTarget(target.id);
+        else {
+          selectedStagePresetValue = "";
+          updateStageInstTrigger(null, "本地播放 · 重新选择音色");
+        }
+        stageNoticeText = `加载失败：${err.message}`;
+        if (hint) hint.textContent = stageNoticeText;
+        if (sfHint) sfHint.textContent = stageNoticeText;
+        renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+      }
+      return;
     }
 
-    // 若后端 /api/instruments 返回了扩展自定义乐器条目，自动追加到下拉库
-    const extras = (extraItems || []).filter((item) => {
-      const val = item.isPercussion ? `perc:${item.program ?? 0}` : `gm:${item.program ?? 0}`;
-      return !seen.has(val);
+    selectedStagePresetValue = preset.value;
+    if (target) {
+      if (ensemble.routes.has(target.id)) {
+        transport.pause();
+        if (!await ensemble.change(target.id, null)) return;
+      }
+      audio.setPartState(target.id, { bank: preset.isPercussion ? 0 : preset.bank, program: preset.program });
+      selectedStagePresetValue = preset.value;
+      renderMixerRows();
+    }
+    stageNoticeText = "";
+    updateStageInstTrigger(preset);
+    audio.setKeyboardInstrument({
+      bank: preset.isPercussion ? 0 : preset.bank,
+      program: preset.program,
+      isPercussion: Boolean(preset.isPercussion),
     });
-    if (extras.length > 0) {
-      const og = document.createElement("optgroup");
-      og.label = "扩展音色库";
-      for (const item of extras) {
-        const val = item.isPercussion ? `perc:${item.program ?? 0}` : `gm:${item.program ?? 0}`;
-        const opt = document.createElement("option");
-        opt.value = val;
-        opt.textContent = item.name || `GM ${item.program}`;
-        og.appendChild(opt);
-      }
-      stageInstSelect.appendChild(og);
+    if (close) closeStageInstPopover();
+    else renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+  }
+
+  function renderStageInstList(query = "") {
+    if (!stageInstList) return;
+    const q = String(query || "").trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+    const target = audio.parts.size > 1 ? audio.parts.get(audio.ensembleTarget) : null;
+    const matched = activeSfPresets.filter((p) => {
+      if (target && !p.isVst && Boolean(p.isPercussion) !== target.isPercussion) return false;
+      if (target && p.isVst && !p.ready) return false;
+      if (!tokens.length) return true;
+      const code = p.isVst
+        ? `${p.badge || "vst"} ${p.library || ""} ${p.ready ? "直出 instant" : "nki nkm nksn"}`
+        : p.isPercussion
+        ? `drum perc 128 p${p.program}`
+        : `b${p.bank}:p${p.program} b${p.bank} p${p.program} ${p.program}`;
+      const hay = `${p.cnName || ""} ${p.name || ""} ${p.group || ""} ${p.library || ""} ${code}`.toLowerCase();
+      return tokens.every((tk) => hay.includes(tk));
+    });
+
+    filteredStagePresets = matched;
+    if (stageInstCount) {
+      stageInstCount.textContent = tokens.length
+        ? `${matched.length} / ${activeSfPresets.length}`
+        : `${activeSfPresets.length} 音色`;
     }
 
-    stageInstSelect.value = prevVal;
-    if (!stageInstSelect.value) stageInstSelect.value = "gm:0";
-    syncStageInstrumentLabel();
+    stageInstList.innerHTML = "";
+    if (stageNoticeText) {
+      const nEl = document.createElement("div");
+      nEl.className = "inst-popover__notice";
+      nEl.textContent = stageNoticeText;
+      stageInstList.appendChild(nEl);
+    }
+    if (!matched.length) {
+      if (activeSfPresets.length || !stageNoticeText) {
+        const empty = document.createElement("div");
+        empty.className = "inst-popover__empty";
+        empty.textContent = `当前音库中未找到匹配「${query}」的乐器`;
+        stageInstList.appendChild(empty);
+      }
+      focusedStageIdx = -1;
+      return;
+    }
+
+    const groupOrder = [];
+    const groupMap = new Map();
+    for (const item of matched) {
+      const g = item.group || "全部乐器";
+      if (!groupMap.has(g)) {
+        groupMap.set(g, []);
+        groupOrder.push(g);
+      }
+      groupMap.get(g).push(item);
+    }
+
+    let flatIdx = 0;
+    for (const gName of groupOrder) {
+      const items = groupMap.get(gName);
+      const gh = document.createElement("div");
+      gh.className = `inst-popover__group${gName.includes("FL Studio") ? " is-fl" : ""}${gName.includes("即刻直出") || gName.includes("Ample") ? " is-vst" : ""}`;
+      gh.textContent = `${gName} (${items.length})`;
+      stageInstList.appendChild(gh);
+
+      for (const item of items) {
+        const myIdx = flatIdx++;
+        const isActive = item.value === selectedStagePresetValue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `inst-popover__item${isActive ? " is-active" : ""}${myIdx === focusedStageIdx ? " is-focused" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", isActive ? "true" : "false");
+        btn.dataset.idx = String(myIdx);
+
+        const codeText = item.isVst
+          ? item.badge || (item.ready ? "直出" : "VST")
+          : item.isPercussion
+          ? `DRUM:${String(item.program).padStart(2, "0")}`
+          : item.bank > 0
+          ? `B${item.bank}:P${String(item.program).padStart(2, "0")}`
+          : `P${String(item.program).padStart(3, "0")}`;
+
+        const main = document.createElement("div");
+        main.className = "inst-popover__item-main";
+        const nameEl = document.createElement("span");
+        nameEl.className = "inst-popover__item-name";
+        nameEl.textContent = item.cnName || item.name;
+        main.appendChild(nameEl);
+        if (item.cnName && item.name && item.cnName !== item.name) {
+          const subEl = document.createElement("span");
+          subEl.className = "inst-popover__item-sub";
+          subEl.textContent = item.name;
+          main.appendChild(subEl);
+        }
+
+        const codeEl = document.createElement("span");
+        codeEl.className = `inst-popover__item-code${item.isVst && item.ready ? " is-ready" : ""}`;
+        codeEl.textContent = codeText;
+
+        btn.appendChild(main);
+        btn.appendChild(codeEl);
+        btn.addEventListener("click", () => selectStagePreset(item, { close: true }));
+        stageInstList.appendChild(btn);
+      }
+    }
+
+    // Kontakt 8 直出模式下，底部提供独立窗口采集入口（所有列表中选项均 100% 实测必发声，无静默假项）
+    if (activeBankUrl === "vst:kontakt8") {
+      const foot = document.createElement("button");
+      foot.type = "button";
+      foot.className = "inst-popover__capture-btn";
+      foot.textContent = activeVstUnlinkedCount
+        ? `+ 打开 Kontakt 8 窗口采集更多音色（本机另有 ${activeVstUnlinkedCount} 个待采集）`
+        : "+ 打开 Kontakt 8 窗口自定义叠加/采集新音色";
+      foot.addEventListener("click", async () => {
+        stageNoticeText = "正在独立打开本机 Kontakt 8 窗口（不中断当前播谱发声）：请双击任意音色后关闭窗口即可自动加入上方直出列表！";
+        renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+        try {
+          const res = await openVstEditor({ pluginId: "kontakt8" });
+          if (res?.status) renderVstHostPanel(res.status);
+          startVstEditorPolling();
+        } catch (err) {
+          stageNoticeText = `打开 Kontakt 8 窗口失败：${err.message}`;
+          renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+        }
+      });
+      stageInstList.appendChild(foot);
+    }
   }
 
-  function syncStageInstrumentLabel() {
-    const lbl = $("stageInstrumentLabel");
-    if (!lbl || !stageInstSelect) return;
-    const opt = stageInstSelect.options[stageInstSelect.selectedIndex];
-    lbl.textContent = opt ? opt.textContent : "音乐会三角钢琴";
+  function openStageInstPopover() {
+    if (!stageInstPopover || !stageInstWrap) return;
+    audio.resume();
+    stageInstPopover.hidden = false;
+    stageInstWrap.classList.add("is-open");
+    if (stageInstBtn) stageInstBtn.setAttribute("aria-expanded", "true");
+    focusedStageIdx = -1;
+    renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+    const activeEl = stageInstList?.querySelector(".inst-popover__item.is-active");
+    if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+    if (stageInstSearch) {
+      stageInstSearch.focus();
+      stageInstSearch.select();
+    }
   }
 
-  if (stageInstSelect) {
+  function closeStageInstPopover() {
+    if (!stageInstPopover || !stageInstWrap) return;
+    stageInstPopover.hidden = true;
+    stageInstWrap.classList.remove("is-open");
+    if (stageInstBtn) stageInstBtn.setAttribute("aria-expanded", "false");
+  }
+
+  async function refreshSoundFontPresets(sfUrl = "", { restoreVst = false } = {}) {
+    const version = ++catalogVersion;
+    const bankChanged = activeBankUrl !== String(sfUrl || "");
+    if (bankChanged) {
+      stageSelectionVersion++;
+      audio.cancelVstSelection();
+      activeSfPresets = [];
+      stageNoticeText = "正在读取音色目录…";
+      renderStageInstList(stageInstSearch?.value);
+    }
+    activeBankUrl = String(sfUrl || "");
+    const data = await getSoundFontPresets(activeBankUrl);
+    if (version !== catalogVersion) return;
+    if (bankChanged || !activeSfPresets.length) stageNoticeText = "";
+    if (data && Array.isArray(data.presets) && data.presets.length > 0) {
+      activeSfPresets = data.presets;
+      activeSfTitle = data.soundfont?.shortName || data.soundfont?.name || "内置 WebAudio 合成器";
+      activeVstUnlinkedCount = Number(data.unlinkedLibraryCount || 0);
+    } else if (activeBankUrl.startsWith("vst:")) {
+      activeSfPresets = [];
+      activeSfTitle = data?.soundfont?.shortName || data?.soundfont?.name || "VST3";
+      activeVstUnlinkedCount = 0;
+      stageNoticeText = "没有可用的音色，请按 S 打开音库重新选择。";
+    } else {
+      activeSfPresets = buildFallbackPresets();
+      activeSfTitle = activeBankUrl ? "本地 SoundFont 音库" : "内置 WebAudio 合成器";
+      activeVstUnlinkedCount = 0;
+    }
+    if (stageInstSfName) stageInstSfName.textContent = activeSfTitle;
+    if (!activeBankUrl.startsWith("vst:")) gmPresets = activeSfPresets;
+    // 浏览目录不会激活第一项。只在启动时恢复曾经加载成功、且仍在目录中的具体预设。
+    const multi = audio.parts.size > 1;
+    if (multi) syncStageInstrumentToPart(audio.parts.get(audio.ensembleTarget)?.slug);
+    if (!multi && activeBankUrl.startsWith("vst:")) {
+      const saved = activeSfPresets.find(p => p.isVst && p.ready && p.value === audio.vstPresetId);
+      const current = audio.isVstActive() && saved;
+      selectedStagePresetValue = current ? saved.value : "";
+      if (current) updateStageInstTrigger(saved);
+      else updateStageInstTrigger(null, `选择 ${activeSfTitle} 音色`);
+      renderStageInstList(stageInstSearch?.value);
+      renderMixerRows();
+      if (restoreVst && saved && !current) await selectStagePreset(saved, { close: false });
+      return;
+    }
+    const chosen = multi ? null : findPresetBySelection(activeSfPresets, selectedStagePresetValue);
+    if (chosen) {
+      selectedStagePresetValue = chosen.value;
+      updateStageInstTrigger(chosen);
+      if (!chosen.isVst) {
+        audio.keyboardBank = chosen.isPercussion ? 0 : chosen.bank;
+        audio.keyboardProgram = chosen.program;
+        audio.keyboardIsPercussion = Boolean(chosen.isPercussion);
+        audio._syncSynthPrograms();
+      }
+    }
+    renderStageInstList(stageInstSearch ? stageInstSearch.value : "");
+    renderMixerRows();
+  }
+
+  function syncStageInstrumentToPart(partSlug = null) {
+    if (audio.parts.size <= 1 && activeBankUrl.startsWith("vst:")) return;
+    const parts = currentMeta?.parts || [];
+    const targetPart =
+      (partSlug ? parts.find((p) => p.slug === partSlug) : null) ||
+      parts[0] ||
+      null;
+    if (!targetPart) return;
+    if (ensemble.has(targetPart.id)) {
+      selectedStagePresetValue = ensemble.routes.get(targetPart.id);
+      updateStageInstTrigger(null, ensemble.names.get(targetPart.id));
+      if (stageInstPopover && !stageInstPopover.hidden) renderStageInstList(stageInstSearch?.value);
+      return;
+    }
+    if (!activeSfPresets.length) return;
+    const part = audio.parts.get(targetPart.id);
+    const prog = Number(part?.program ?? targetPart.gmProgram ?? 0);
+    const val = targetPart.isPercussion ? `perc:${prog}` : `sf:${part?.bank ?? 0}:${prog}`;
+    const matched = findPresetBySelection(gmPresets.length ? gmPresets : buildFallbackPresets(), val);
+    if (matched) {
+      selectedStagePresetValue = matched.value;
+      updateStageInstTrigger(matched);
+      audio.keyboardBank = matched.isPercussion ? 0 : matched.bank;
+      audio.keyboardProgram = matched.program;
+      audio.keyboardIsPercussion = Boolean(matched.isPercussion);
+      audio._syncSynthPrograms();
+      if (stageInstPopover && !stageInstPopover.hidden) renderStageInstList(stageInstSearch?.value);
+    }
+  }
+
+  async function applyFlProjectMatch() {
+    const prefSf = currentMeta?.preferredSoundFont;
+    if (!prefSf) return;
+    const hint = $("soundfontHint");
+    if (hint) hint.textContent = "正在加载 FL 工程原配音库（Kontakt 8 多采样 + DirectWave + 实录管弦）…";
+    audio.configureParts(currentMeta.parts || [], currentMeta.id);
+    await audio.useSoundFont(prefSf);
+    const sel = $("soundfontSelect");
+    if (sel) sel.value = prefSf;
+    await refreshSoundFontPresets(prefSf);
+    syncStageInstrumentToPart(currentPartSlug);
+    renderMixerRows();
+    if (hint) {
+      hint.textContent = `已匹配 FL 工程「${currentMeta.flProject || "Moonlight"}」全部 ${(currentMeta.parts || []).length} 个声部的原配音色（Kontakt 8 + DirectWave + 实录管弦）。`;
+    }
+  }
+
+  function populateStageInstruments() {
+    if (!activeSfPresets.length) {
+      activeSfPresets = buildFallbackPresets();
+      updateStageInstTrigger(activeSfPresets[0]);
+      renderStageInstList("");
+    }
+  }
+
+  if (stageInstBtn && stageInstPopover) {
     populateStageInstruments();
-    const prewarmSf = () => audio.resume();
-    stageInstSelect.addEventListener("pointerdown", prewarmSf);
-    stageInstSelect.addEventListener("focus", prewarmSf);
-    stageInstSelect.addEventListener("change", () => {
-      const val = stageInstSelect.value || "gm:0";
-      const isPercussion = val.startsWith("perc:");
-      const program = Number(val.split(":")[1] || 0);
-      syncStageInstrumentLabel();
-      audio.setKeyboardInstrument({ program, isPercussion });
-      stageInstSelect.blur();
+    stageInstBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (stageInstPopover.hidden) openStageInstPopover();
+      else closeStageInstPopover();
     });
+    stageInstPopover.addEventListener("click", (e) => e.stopPropagation());
+    document.addEventListener("click", (e) => {
+      if (!stageInstPopover.hidden && stageInstWrap && !stageInstWrap.contains(e.target)) {
+        closeStageInstPopover();
+      }
+    });
+    if (stageInstSearch) {
+      stageInstSearch.addEventListener("input", () => {
+        focusedStageIdx = -1;
+        renderStageInstList(stageInstSearch.value);
+      });
+      stageInstSearch.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeStageInstPopover();
+          stageInstBtn.focus();
+          return;
+        }
+        if (e.key === "ArrowDown" && filteredStagePresets.length) {
+          e.preventDefault();
+          focusedStageIdx = (focusedStageIdx + 1) % filteredStagePresets.length;
+          renderStageInstList(stageInstSearch.value);
+          stageInstList?.querySelector(`[data-idx="${focusedStageIdx}"]`)?.scrollIntoView({ block: "nearest" });
+          return;
+        }
+        if (e.key === "ArrowUp" && filteredStagePresets.length) {
+          e.preventDefault();
+          focusedStageIdx = (focusedStageIdx - 1 + filteredStagePresets.length) % filteredStagePresets.length;
+          renderStageInstList(stageInstSearch.value);
+          stageInstList?.querySelector(`[data-idx="${focusedStageIdx}"]`)?.scrollIntoView({ block: "nearest" });
+          return;
+        }
+        if (e.key === "Enter" && filteredStagePresets.length) {
+          e.preventDefault();
+          const target = filteredStagePresets[focusedStageIdx >= 0 ? focusedStageIdx : 0];
+          if (target) selectStagePreset(target, { close: true });
+        }
+      });
+    }
   }
 
   // 暂停状态下点击「延音踏板」图标或文字，可手动踩下/松开实时键盘延音踏板
@@ -470,7 +1029,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   const pedalTargets = statusEl.querySelectorAll(".pedal, .status__label--pedal");
   pedalTargets.forEach((el) => {
     el.style.cursor = "pointer";
-    el.title = "暂停时点击可手动切换实时演奏延音踏板";
+    el.dataset.hint = "暂停时点击可手动切换实时演奏延音踏板";
     el.addEventListener("click", () => {
       if (transport.playing) return;
       manualLivePedal = !manualLivePedal;
@@ -549,6 +1108,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   syncVolumeUI();
 
   function updateChrome(snap) {
+    scoreNavigation.updateRange();
     if (snap.playing) manualLivePedal = false;
     const isEmpty = Boolean(currentMeta?.isEmpty);
     statusEl.classList.toggle("is-pedal", snap.playing ? Boolean(snap.pedal) : Boolean(snap.pedal || manualLivePedal));
@@ -567,12 +1127,24 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
   // ---------- 沉浸式悬浮控件自动显隐 ----------
   const ambient = $("ambient");
+  const scrim = $("scrim");
+  const drawers = new Map();
+  const drawerKeys = new Map();
+  for (const button of ambient.querySelectorAll(".ambient__panels [aria-controls]")) {
+    const name = button.dataset.act;
+    const panel = $(button.getAttribute("aria-controls"));
+    drawers.set(name, { button, panel });
+    drawerKeys.set("Key" + button.getAttribute("aria-keyshortcuts"), name);
+    panel.querySelector("[data-close]").addEventListener("click", closeDrawers);
+  }
+  let activeDrawer = null;
+  let drawerVersion = 0;
   let hideTimer = null;
   function reveal(ms = 2500) {
     ambient.classList.add("is-shown");
     clearTimeout(hideTimer);
     hideTimer = setTimeout(() => {
-      if (!volumeDragging && !document.querySelector(".drawer.is-open")) ambient.classList.remove("is-shown");
+      if (!volumeDragging && !activeDrawer) ambient.classList.remove("is-shown");
     }, ms);
   }
   window.addEventListener("pointermove", (e) => {
@@ -588,6 +1160,11 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   });
 
   function act(name) {
+    if (drawers.has(name)) {
+      if (activeDrawer === name) closeDrawers();
+      else openDrawer(name);
+      return;
+    }
     switch (name) {
       case "play":
         transport.toggle();
@@ -615,12 +1192,6 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         transport.emit(true);
         break;
       }
-      case "mix":
-        openDrawer("mix");
-        break;
-      case "transcribe":
-        openDrawer("ai");
-        break;
       default:
         break;
     }
@@ -635,8 +1206,25 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
 
   // ---------- 键盘快捷键 ----------
   window.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.code === "Escape") {
+      if (pendingDeleteId) {
+        pendingDeleteId = null;
+        renderScoreList(currentLibrary);
+      } else if (!stageInstPopover.hidden) {
+        closeStageInstPopover();
+        stageInstBtn.focus();
+      } else {
+        closeDrawers();
+      }
+      return;
+    }
     const tag = ((e.target && e.target.tagName) || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+    if (drawerKeys.has(e.code)) {
+      if (!e.repeat) act(drawerKeys.get(e.code));
+      return;
+    }
     switch (e.code) {
       case "Space":
         e.preventDefault();
@@ -665,20 +1253,6 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         transport.toggleLoop();
         reveal();
         break;
-      case "KeyM":
-        toggleDrawer("mix");
-        break;
-      case "KeyT":
-        toggleDrawer("ai");
-        break;
-      case "Escape":
-        if (pendingDeleteId) {
-          pendingDeleteId = null;
-          renderScoreList(currentLibrary);
-          break;
-        }
-        closeDrawers();
-        break;
       default:
         break;
     }
@@ -705,82 +1279,475 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     scrubbing = false;
   });
 
-  // ---------- 抽屉管理 ----------
-  const scrim = $("scrim");
-  const drawers = { mix: $("drawerMix"), ai: $("drawerAi") };
-  let openName = null;
-
-  function openDrawer(name) {
-    for (const [key, el] of Object.entries(drawers)) {
-      el.classList.toggle("is-open", key === name);
-      el.setAttribute("aria-hidden", key === name ? "false" : "true");
+  // ---------- 分谱、音库、曲库分别打开，保留各自的滚动位置 ----------
+  function setDrawer(name) {
+    const previous = drawers.get(activeDrawer);
+    activeDrawer = name;
+    drawerVersion++;
+    if (pendingDeleteId) {
+      pendingDeleteId = null;
+      renderScoreList(currentLibrary);
     }
-    scrim.classList.add("is-open");
-    ambient.classList.remove("is-shown");
-    openName = name;
-    if (name === "mix") hydrateMix();
-    if (name === "ai") hydrateAiDrawer();
+    if (name) closeStageInstPopover();
+    $("stage").inert = Boolean(name);
+    ambient.classList.toggle("is-docked", Boolean(name));
+    scrim.classList.toggle("is-open", Boolean(name));
+    reveal();
+    for (const [id, { button, panel }] of drawers) {
+      const open = id === name;
+      button.setAttribute("aria-expanded", String(open));
+      panel.classList.toggle("is-open", open);
+      panel.inert = !open;
+      panel.setAttribute("aria-hidden", String(!open));
+    }
+    if (name) drawers.get(name).panel.focus({ preventScroll: true });
+    else previous?.button.focus({ preventScroll: true });
+  }
+
+  function openDrawer(name = "mix") {
+    if (!drawers.has(name) || name === activeDrawer) return;
+    setDrawer(name);
+    const version = drawerVersion;
+    // 只加载当前面板所需的数据。切换后，较慢的音源扫描不能覆盖新面板。
+    const renderIfCurrent = (render) => (data) => {
+      if (version === drawerVersion) render(data);
+    };
+    if (name === "library") {
+      getScoreLibrary().then(renderIfCurrent(renderScoreList));
+    } else if (name === "sound") {
+      getSoundFonts().then(renderIfCurrent(renderSoundFontPanel));
+      if (!webEdition) {
+        getVstStatus().then(renderIfCurrent(renderVstHostPanel));
+        getFlStudioStatus().then(renderIfCurrent(renderFlBridgePanel));
+      }
+    } else {
+      renderMixerRows();
+      if (audio.parts.size > 1) hydratePartPresets(version);
+    }
   }
 
   function closeDrawers() {
-    pendingDeleteId = null;
-    for (const el of Object.values(drawers)) {
-      el.classList.remove("is-open");
-      el.setAttribute("aria-hidden", "true");
-    }
-    scrim.classList.remove("is-open");
-    openName = null;
-    reveal();
-  }
-
-  function toggleDrawer(name) {
-    if (openName === name) closeDrawers();
-    else openDrawer(name);
+    if (activeDrawer) setDrawer(null);
   }
 
   scrim.addEventListener("click", closeDrawers);
-  document.querySelectorAll("[data-close]").forEach((btn) => {
-    btn.addEventListener("click", closeDrawers);
+  $("btnBrowsePresets").addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeDrawers();
+    openStageInstPopover();
   });
 
-  // ---------- 分谱、音库与曲库抽屉 ----------
-  async function hydrateMix() {
-    const [sfData, library, instruments] = await Promise.all([
-      getSoundFonts(),
-      getScoreLibrary(),
-      gmCatalog.length ? Promise.resolve(gmCatalog) : getInstruments(),
+  async function hydratePartPresets(version) {
+    const [instruments, status] = await Promise.all([
+      gmCatalog.length ? gmCatalog : getInstruments(),
+      getVstStatus(),
     ]);
-    if (instruments.length) {
-      gmCatalog = instruments;
-      populateStageInstruments(gmCatalog);
-    }
+    if (version !== drawerVersion) return;
+    const catalogs = await Promise.all((status?.banks || []).map((b) => getSoundFontPresets(b.id)));
+    if (version !== drawerVersion) return;
+    gmCatalog = instruments;
+    partVstPresets = catalogs.flatMap((cat) => cat?.presets || []);
     renderMixerRows();
-    renderSoundFontPanel(sfData);
-    renderScoreList(library);
   }
+
+  let lastVstStatus = null;
+
+  function renderVstHostPanel(status) {
+    lastVstStatus = status || lastVstStatus;
+    const dot = $("vstHostDot");
+    const title = $("vstHostTitle");
+    const sub = $("vstHostSub");
+    const hint = $("vstHostHint");
+    const btnUseK8 = $("btnUseKontakt8");
+    const btnEd = $("btnOpenKontaktEditor");
+    if (!dot || !title || !sub) return;
+
+    const s = lastVstStatus;
+    const installedPlugins = (s?.plugins || []).filter((p) => p.installed);
+    const hasK8 = installedPlugins.some((p) => p.id === "kontakt8");
+
+    if (installedPlugins.length) {
+      dot.classList.toggle("is-ok", Boolean(s.running || hasK8));
+      dot.classList.toggle("is-bad", false);
+      title.textContent = s.running && s.activePresetName
+        ? `本机 VST3 运行中 · ${s.activePresetName}`
+        : "本机 VST3 / Kontakt 8 已就绪（免开 FL）";
+      const bits = [
+        hasK8
+          ? `Kontakt 8 (${s.kontaktInstantCount || 0} 套即刻直出${s.kontaktLibraryCount ? ` · 另有 ${s.kontaktLibraryCount} 待采集` : " · 全库就绪"})`
+          : "",
+        ...(s.banks || [])
+          .filter((b) => b.pluginId !== "kontakt8")
+          .map((b) => `${b.shortName} (${b.presetCount}套)`),
+        s.outputDevice ? `输出：${s.outputDevice}` : "",
+      ].filter(Boolean);
+      sub.textContent = bits.join(" · ");
+      if (btnUseK8) {
+        btnUseK8.disabled = !hasK8;
+        btnUseK8.textContent = audio.vstBankId === "vst:kontakt8" ? "正在使用 Kontakt 8" : "切换到 Kontakt 8";
+      }
+      if (btnEd) btnEd.disabled = !hasK8;
+    } else {
+      dot.classList.remove("is-ok");
+      dot.classList.add("is-bad");
+      title.textContent = "未检测到本机 VST3 音源";
+      sub.textContent = "未在 C:\\Program Files\\Common Files\\VST3 中找到 Kontakt 8 / Ample";
+      if (btnUseK8) btnUseK8.disabled = true;
+      if (btnEd) btnEd.disabled = true;
+    }
+
+    if (hint && s?.loadingMessage) {
+      hint.textContent = s.loadingMessage;
+    }
+  }
+
+  $("btnUseKontakt8")?.addEventListener("click", async () => {
+    const sel = $("soundfontSelect");
+    if (sel) {
+      sel.value = "vst:kontakt8";
+      sel.dispatchEvent(new Event("change"));
+    }
+  });
+
+  $("btnOpenKontaktEditor")?.addEventListener("click", async () => {
+    const btn = $("btnOpenKontaktEditor");
+    const hint = $("vstHostHint");
+    btn.disabled = true;
+    if (hint) {
+      hint.textContent = "正在免开 FL Studio 唤醒本机 Kontakt 8 窗口（首次约 25 秒）…选好任意音色后关闭窗口即可自动收藏为永久直出音色！";
+    }
+    try {
+      const res = await openVstEditor({ pluginId: "kontakt8" });
+      if (res?.status) renderVstHostPanel(res.status);
+      if (hint) {
+        hint.textContent =
+          res?.message ||
+          "已独立弹出 Kontakt 8 插件窗口（不影响当前播谱与试音）：请在里面加载任意音色后关闭窗口，系统将自动收藏为永久「直出」音色！";
+      }
+      startVstEditorPolling();
+    } catch (err) {
+      if (hint) hint.textContent = `打开失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("btnTestVstAudio")?.addEventListener("click", async () => {
+    const btn = $("btnTestVstAudio");
+    const hint = $("vstHostHint");
+    btn.disabled = true;
+    if (hint) hint.textContent = "正在通过本机 VST3 音源试音…";
+    try {
+      const res = await testVstNote({ midi: 60, vel: 108, chord: true });
+      if (res?.status) renderVstHostPanel(res.status);
+      if (hint) {
+        hint.textContent =
+          res.peak > 0.002
+            ? `试音成功！实时输出电平 peak=${res.peak}（免开 FL Studio，已从本机扬声器直出）。`
+            : `已发送试音音符（peak=${res.peak}），请确认 Kontakt 8 中已载入音色且系统音量未静音。`;
+      }
+    } catch (err) {
+      if (hint) hint.textContent = `试音失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  let lastFlStatus = null;
+  $("flMidiControls").open = audio.midiEnabled;
+
+  function renderFlBridgePanel(status) {
+    lastFlStatus = status || lastFlStatus;
+    const dot = $("flBridgeDot");
+    const title = $("flBridgeTitle");
+    const sub = $("flBridgeSub");
+    const hint = $("flMidiSetupHint");
+    const btnSync = $("btnSyncFlSoundfont");
+    const btnOpen = $("btnOpenInFlStudio");
+    const midiToggle = $("flMidiToggle");
+    const muteLocalToggle = $("flMidiMuteLocal");
+
+    if (!dot || !title || !sub) return;
+
+    const s = lastFlStatus;
+    if (s && s.detected) {
+      dot.classList.toggle("is-ok", Boolean(s.builtSoundFont || s.loopMidiRunning));
+      dot.classList.toggle("is-bad", false);
+      title.textContent = s.flStudioRunning
+        ? "FL Studio 2026（运行中）"
+        : "FL Studio 2026 已就绪";
+      const bits = [
+        `${s.directWaveCount || 0} DirectWave`,
+        s.nativeSoundFonts?.length ? `${s.nativeSoundFonts.length} SF2` : "",
+        s.vst3Plugins?.length ? s.vst3Plugins.slice(0, 3).join("/") : "",
+        s.loopMidiRunning ? "loopMIDI 运行中" : "loopMIDI 未运行",
+      ].filter(Boolean);
+      sub.textContent = bits.join(" · ");
+      if (btnSync) {
+        btnSync.disabled = Boolean(s.syncing);
+        btnSync.textContent = s.syncing
+          ? "正在编译同步…"
+          : s.builtSoundFont
+          ? "刷新 FL 音库"
+          : "一键同步 FL 音库";
+      }
+      if (btnOpen) btnOpen.disabled = !s.hasFlExe;
+      const btnLaunch = $("btnLaunchFlStudio");
+      if (btnLaunch) {
+        btnLaunch.disabled = !s.hasFlExe;
+        btnLaunch.textContent = s.flStudioRunning ? "FL 运行中" : "启动 FL Studio";
+      }
+    } else {
+      dot.classList.remove("is-ok");
+      dot.classList.add("is-bad");
+      title.textContent = "未检测到本机 FL Studio";
+      sub.textContent = "可通过环境变量 FL_STUDIO_DIR 指定路径，或仍使用 Web MIDI 输出";
+      if (btnSync) btnSync.disabled = true;
+      if (btnOpen) btnOpen.disabled = true;
+      const btnLaunch = $("btnLaunchFlStudio");
+      if (btnLaunch) btnLaunch.disabled = true;
+    }
+
+    if (midiToggle) midiToggle.checked = Boolean(audio.midiEnabled);
+    if (muteLocalToggle) muteLocalToggle.checked = Boolean(audio.midiMuteLocal);
+    renderMidiOutputsUi(audio.getMidiStatus());
+
+    if (hint && s?.midiSetupHint) {
+      hint.textContent = s.builtSoundFont
+        ? `离线直出已就绪（${s.builtSoundFont.sizeLabel}）。${s.midiSetupHint}`
+        : s.midiSetupHint;
+    }
+  }
+
+  function renderMidiOutputsUi(midiState) {
+    const sel = $("flMidiOutputSelect");
+    const hint = $("flBridgeHint");
+    const midiToggle = $("flMidiToggle");
+    if (!sel) return;
+
+    const outputs = midiState?.outputs || [];
+    sel.innerHTML = "";
+    if (!midiState?.supported) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "当前浏览器不支持 Web MIDI";
+      sel.appendChild(opt);
+      sel.disabled = true;
+      return;
+    }
+
+    sel.disabled = false;
+    if (!outputs.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = midiState.ready ? "未发现 MIDI 端口（请启动 loopMIDI）" : "点击刷新或勾选直连以扫描端口";
+      sel.appendChild(opt);
+    } else {
+      for (const port of outputs) {
+        const opt = document.createElement("option");
+        opt.value = port.id;
+        opt.textContent = port.name || port.id;
+        sel.appendChild(opt);
+      }
+      if (midiState.selectedId) {
+        sel.value = midiState.selectedId;
+      }
+    }
+
+    if (midiToggle) midiToggle.checked = Boolean(midiState?.enabled);
+    if (hint && midiState?.active) {
+      hint.textContent = `实时 MIDI 已直连「${midiState.selectedName}」— 播谱或弹 88 键将直接触发 FL Studio 通道发声。`;
+    }
+  }
+
+  audio.onMidiStateChange = (midiState) => {
+    renderMidiOutputsUi(midiState);
+  };
+
+  $("btnSyncFlSoundfont")?.addEventListener("click", async () => {
+    const btn = $("btnSyncFlSoundfont");
+    const hint = $("flBridgeHint");
+    btn.disabled = true;
+    btn.textContent = "编译中（~12s）…";
+    if (hint) hint.textContent = "正在提取 FL Studio 2026 校准 DirectWave 乐器与 STR_Ensemble 并合成 SF3…";
+    try {
+      const res = await syncFlStudioSoundFont();
+      if (res.soundfonts) renderSoundFontPanel(res.soundfonts);
+      if (res.status) renderFlBridgePanel(res.status);
+      const flUrl = res.status?.builtSoundFont?.url;
+      if (flUrl) {
+        await audio.useSoundFont(flUrl);
+        const sel = $("soundfontSelect");
+        if (sel) sel.value = flUrl;
+        await refreshSoundFontPresets(flUrl);
+      }
+      if (hint) {
+        const cnt = res.summary?.flInstrumentCount ?? 26;
+        const mb = res.summary?.sizeMB ?? res.status?.builtSoundFont?.sizeLabel ?? "";
+        hint.textContent = `同步完成！已载入 FL Studio ${cnt} 套原厂乐器（${mb} MB），免开 FL 即可直接演奏。`;
+      }
+    } catch (err) {
+      if (hint) hint.textContent = `同步失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "刷新 FL 音库";
+    }
+  });
+
+  $("btnLaunchFlStudio")?.addEventListener("click", async () => {
+    const btn = $("btnLaunchFlStudio");
+    const hint = $("flBridgeHint");
+    btn.disabled = true;
+    try {
+      const res = await launchFlStudio();
+      if (res.status) renderFlBridgePanel(res.status);
+      if (hint) {
+        hint.textContent = res.alreadyRunning
+          ? "FL Studio 2026 已在运行：请在 Options → MIDI Settings → Input 中确认已启用 loopMIDI Port，并选中通道机架里的乐器通道。"
+          : "已启动 FL Studio 2026！待窗口就绪后在 Options → MIDI Settings → Input 启用 loopMIDI Port 即可实时发声。";
+      }
+    } catch (err) {
+      if (hint) hint.textContent = `启动失败：${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("btnOpenInFlStudio")?.addEventListener("click", async () => {
+    const hint = $("flBridgeHint");
+    if (!currentMeta?.id || currentMeta.isEmpty) {
+      if (hint) hint.textContent = "当前没有可发送到 FL Studio 的曲目。";
+      return;
+    }
+    try {
+      await openScoreInFlStudio(currentMeta.id);
+      if (hint) hint.textContent = `已调用 FL Studio 2026 打开「${currentMeta.title}」的回放 MIDI。`;
+    } catch (err) {
+      if (hint) hint.textContent = `打开失败：${err.message}`;
+    }
+  });
+
+  $("flMidiToggle")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
+    const hint = $("flBridgeHint");
+    const muteBox = $("flMidiMuteLocal");
+    const [state, freshFl] = await Promise.all([
+      audio.setMidiBridgeEnabled(enabled),
+      getFlStudioStatus(),
+    ]);
+    if (freshFl) renderFlBridgePanel(freshFl);
+    renderMidiOutputsUi(state);
+
+    if (!enabled) {
+      if (hint) hint.textContent = "已关闭实时 MIDI 直连，使用上方所选音库由浏览器本地发声。";
+      return;
+    }
+    if (!state.outputs?.length) {
+      if (hint) hint.textContent = state.error || "未检测到 MIDI 输出端口，请确认 loopMIDI 正在运行并允许浏览器 MIDI 权限。";
+      return;
+    }
+    if (freshFl && !freshFl.flStudioRunning) {
+      // FL Studio 未运行时自动取消「静音浏览器本地音色」，避免勾选后突然无声！
+      audio.setMidiMuteLocal(false);
+      if (muteBox) muteBox.checked = false;
+      if (hint) {
+        hint.textContent =
+          `检测到本机 FL Studio 未运行，已自动保留浏览器本地发声防止无声！若要由 FL Studio 发声，请先点「启动 FL Studio」并在 Options → MIDI Settings → Input 启用「${state.selectedName}」，再勾选静音本地。`;
+      }
+      return;
+    }
+    if (freshFl && freshFl.flStudioRunning && !freshFl.loopMidiRegisteredInFl) {
+      if (hint) {
+        hint.textContent =
+          `FL Studio 已运行，但尚未在 MIDI Settings 中启用「${state.selectedName}」：请在 FL → Options → MIDI Settings → Input 中选中并勾选 Enable，并选中通道机架里的乐器通道。`;
+      }
+    }
+  });
+
+  $("flMidiOutputSelect")?.addEventListener("change", (e) => {
+    const state = audio.setMidiOutput(e.target.value);
+    renderMidiOutputsUi(state);
+  });
+
+  $("flMidiMuteLocal")?.addEventListener("change", (e) => {
+    audio.setMidiMuteLocal(Boolean(e.target.checked));
+  });
+
+  $("btnRefreshMidi")?.addEventListener("click", async () => {
+    const hint = $("flBridgeHint");
+    const state = await audio.initMidiAccess();
+    renderMidiOutputsUi(state);
+    if (hint) {
+      hint.textContent = state.error
+        ? `MIDI 扫描提示：${state.error}`
+        : state.outputs?.length
+        ? `已发现 ${state.outputs.length} 个 MIDI 输出端口（当前：${state.selectedName}）。`
+        : "未检测到 loopMIDI 虚拟端口：请在右下角托盘打开 loopMIDI，点击左下角「+」新建端口后再点「刷新端口」。";
+    }
+  });
+
+  $("btnTestMidi")?.addEventListener("click", async () => {
+    const hint = $("flBridgeHint");
+    try {
+      const res = await audio.testMidiOutput();
+      renderMidiOutputsUi(audio.getMidiStatus());
+      if (hint) hint.textContent = `已向「${res.portName}」发送 C 大调测试琶音（C4-E4-G4-C5），请确认 FL Studio 发声。`;
+    } catch (err) {
+      if (hint) hint.textContent = `测试失败：${err.message}`;
+    }
+  });
 
   function renderSoundFontPanel(data) {
     const sel = $("soundfontSelect");
+    sel.disabled = false;
     const hint = $("soundfontHint");
     const catWrap = $("soundfontCatalog");
     const installed = (data && data.installed) || [];
+    const vstBanks = (data && data.vstBanks) || [];
     const catalog = (data && data.catalog) || [];
 
-    sel.innerHTML = '<option value="">内置 WebAudio 合成器</option>';
+    sel.innerHTML = "";
+    if (vstBanks.length) {
+      const vg = document.createElement("optgroup");
+      vg.label = "本机外接 VST3 音源（免开 FL Studio 直出）";
+      for (const vb of vstBanks) {
+        const opt = document.createElement("option");
+        opt.value = vb.url || vb.id;
+        opt.textContent = `${vb.name}${vb.sizeLabel ? ` · ${vb.sizeLabel}` : ""}`;
+        vg.appendChild(opt);
+      }
+      sel.appendChild(vg);
+    }
+
+    const sg = document.createElement("optgroup");
+    sg.label = webEdition ? "网页音库" : "本地 SoundFont 音色库";
     for (const sf of installed) {
       const opt = document.createElement("option");
       opt.value = sf.url || "";
       opt.textContent = `${sf.name} · ${sf.sizeLabel || ""}`.trim();
-      sel.appendChild(opt);
+      sg.appendChild(opt);
     }
+    const synthOpt = document.createElement("option");
+    synthOpt.value = "";
+    synthOpt.textContent = "内置 WebAudio 合成器";
+    sg.appendChild(synthOpt);
+    sel.appendChild(sg);
 
-    const activeUrl = audio.soundFontUrl || (installed.find((s) => s.isDefault) || installed[0])?.url || "";
+    const activeUrl = activeBankUrl || audio.soundFontUrl || "";
     sel.value = activeUrl;
 
-    if (audio.mode === "soundfont") {
+    if (audio.parts.size > 1) {
+      hint.textContent = "在「分谱」中点乐器名选定声部，再点「选择音色」分配预设。";
+    } else if (audio.isVstActive()) {
+      hint.textContent = "本机 VST3 已就绪，点击「选择音色」可以搜索和切换预设。";
+    } else if (audio.mode === "soundfont") {
       hint.textContent = `SpessaSynth AudioWorklet 已就绪（实时采样 + 真实 CC64 延音踏板）。`;
-    } else if (installed.length) {
-      hint.textContent = `已发现 ${installed.length} 个本机音色库，点击播放或切换选项即自动启用 SpessaSynth 采样发声。`;
+    } else if (webEdition) {
+      hint.textContent = installed.length
+        ? "首次播放时加载音库。点击「选择音色」可切换乐器。"
+        : "当前使用内置 WebAudio 合成器。";
+    } else if (installed.length || vstBanks.length) {
+      hint.textContent = `可用音库 · ${vstBanks.length} 套 VST3 音源 · ${installed.length} 个 SoundFont`;
     } else {
       hint.textContent = "尚未安装开源 SF2/SF3 音库，可在下方一键下载，当前使用内置合成器兜底发声。";
     }
@@ -826,34 +1793,36 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   $("soundfontSelect").addEventListener("change", async (e) => {
     const url = e.target.value || null;
     const hint = $("soundfontHint");
+    stageNoticeText = "";
     if (!url) {
       await audio.useSoundFont(null);
+      await refreshSoundFontPresets("");
       hint.textContent = "已切换为内置 WebAudio 合成器。";
       return;
     }
+    if (String(url).startsWith("vst:")) {
+      hint.textContent = "正在载入本机 VST3 音色目录…";
+      await refreshSoundFontPresets(url);
+      if (activeBankUrl !== url) return;
+      hint.textContent = audio.parts.size > 1
+        ? "点击「选择音色」后，仅替换当前选中声部的预设。"
+        : "点击「选择音色」搜索预设。加载期间可继续用本地音色播放。";
+      const st = await getVstStatus();
+      if (st) renderVstHostPanel(st);
+      return;
+    }
     hint.textContent = "正在加载 SoundFont 到 SpessaSynth AudioWorklet…";
-    const ok = await audio.useSoundFont(url);
+    const [ok] = await Promise.all([
+      audio.useSoundFont(url),
+      refreshSoundFontPresets(url),
+    ]);
     hint.textContent = ok
-      ? "SpessaSynth 采样引擎已热切换就绪（支持多乐器 GM 音色与真实踏板）。"
-      : "音色库将在首次播放交互后自动激活（当前由内置合成器兜底）。";
+      ? "音库已就绪，点击「选择音色」切换乐器。"
+      : "音库将在首次播放时激活，可先点击「选择音色」切换乐器。";
   });
 
   const ICON_TRASH =
     '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 4.2h10.8M5.8 4.2V2.8c0-.4.3-.8.8-.8h2.8c.5 0 .8.4.8.8v1.4M4.1 4.2l.6 8.8c0 .6.5 1 1.1 1h4.4c.6 0 1.1-.4 1.1-1l.6-8.8M6.7 7v4.4M9.3 7v4.4"/></svg>';
-
-  function syncRestoreButtons() {
-    const count = Number(currentLibrary.hiddenPresetsCount || 0);
-    const btnDrawer = $("btnRestorePresets");
-    const btnStage = $("btnStageRestore");
-    if (btnDrawer) {
-      btnDrawer.style.display = count > 0 ? "" : "none";
-      btnDrawer.textContent = count > 1 ? `恢复预置曲目 (${count})` : "恢复预置曲目";
-    }
-    if (btnStage) {
-      btnStage.style.display = count > 0 ? "" : "none";
-      btnStage.textContent = count > 1 ? `恢复预置示范曲 (${count})` : "恢复预置示范曲";
-    }
-  }
 
   async function handleDeleteScore(sc, index) {
     if (deletingScoreId) return;
@@ -874,41 +1843,13 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       renderScoreList(fresh);
       if (hint) {
         hint.textContent = res.isPreset
-          ? `已从曲库移除预置曲「${sc.title || sc.id}」，可随时点击「恢复预置曲目」找回。`
+          ? `已从曲库移除「${sc.title || sc.id}」。`
           : `已永久删除「${sc.title || sc.id}」。`;
       }
     } catch (err) {
       deletingScoreId = null;
       renderScoreList(currentLibrary);
       if (hint) hint.textContent = `删除失败：${err.message}`;
-    }
-  }
-
-  async function handleRestorePresets() {
-    const hint = $("uploadHint");
-    const btnDrawer = $("btnRestorePresets");
-    const btnStage = $("btnStageRestore");
-    if (btnDrawer) btnDrawer.disabled = true;
-    if (btnStage) btnStage.disabled = true;
-    try {
-      const res = await restorePresetScores();
-      const fresh = await getScoreLibrary();
-      pendingDeleteId = null;
-      const wasEmpty = Boolean(currentMeta?.isEmpty);
-      renderScoreList(fresh);
-      if (wasEmpty && fresh.scores.length > 0) {
-        await onLoadScore(fresh.scores[0].id, null);
-        renderScoreList(fresh);
-      }
-      if (hint) {
-        const n = (res.restoredIds || []).length;
-        hint.textContent = n > 0 ? `已恢复 ${n} 首预置示范曲。` : "预置示范曲已在曲库中。";
-      }
-    } catch (err) {
-      if (hint) hint.textContent = `恢复失败：${err.message}`;
-    } finally {
-      if (btnDrawer) btnDrawer.disabled = false;
-      if (btnStage) btnStage.disabled = false;
     }
   }
 
@@ -921,13 +1862,13 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
       currentLibrary = libraryOrScores;
     }
     const scores = currentLibrary.scores || [];
-    syncRestoreButtons();
+    $("scoreCount").textContent = `全部曲目 · ${scores.length} 首`;
     list.innerHTML = "";
 
     if (scores.length === 0) {
       const emptyEl = document.createElement("div");
       emptyEl.className = "score-list__empty";
-      emptyEl.textContent = "曲库暂无曲目，可导入本地乐谱或恢复预置示范曲。";
+      emptyEl.textContent = "暂无曲目，点击「导入乐谱」添加第一首曲子。";
       list.appendChild(emptyEl);
       return;
     }
@@ -989,6 +1930,11 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         }
       });
 
+      if (webEdition) {
+        row.appendChild(mainBtn);
+        list.appendChild(row);
+        return;
+      }
       const actions = document.createElement("div");
       actions.className = "score-row__actions";
 
@@ -1023,7 +1969,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
         delBtn.type = "button";
         delBtn.className = "score-row__del";
         delBtn.dataset.deleteScore = sc.id;
-        delBtn.title = sc.isPreset ? "从曲库移除（可恢复）" : "删除曲目";
+        delBtn.dataset.hint = sc.isPreset ? "从曲库移除" : "删除曲目";
         delBtn.setAttribute("aria-label", `删除曲目 ${sc.title || sc.id}`);
         delBtn.innerHTML = ICON_TRASH;
         delBtn.addEventListener("click", (e) => {
@@ -1040,12 +1986,13 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     });
   }
 
-  // 上传本地 .musicxml / .mxl / .mid 与恢复预置曲目
+  // 从曲库或空白谱面导入本地乐谱
   const fileInput = $("scoreFileInput");
   $("btnUploadScore").addEventListener("click", () => fileInput.click());
-  $("btnStageImport")?.addEventListener("click", () => fileInput.click());
-  $("btnRestorePresets")?.addEventListener("click", handleRestorePresets);
-  $("btnStageRestore")?.addEventListener("click", handleRestorePresets);
+  $("btnStageImport")?.addEventListener("click", () => {
+    openDrawer("library");
+    fileInput.click();
+  });
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
     fileInput.value = "";
@@ -1054,6 +2001,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   });
 
   async function handleUploadFile(file) {
+    if (webEdition) return;
     const hint = $("uploadHint");
     hint.textContent = `正在解析并导入「${file.name}」…`;
     try {
@@ -1072,6 +2020,7 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
   const dropOverlay = $("dropOverlay");
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {
+    if (webEdition) return;
     if (!e.dataTransfer?.types?.includes("Files")) return;
     dragDepth++;
     dropOverlay.classList.add("is-active");
@@ -1090,1032 +2039,24 @@ export function setupUI({ transport, audio, meta, onLoadScore }) {
     const file = e.dataTransfer?.files?.[0];
     if (!file) return;
     e.preventDefault();
-    if (/\.(musicxml|xml|mxl)$/i.test(file.name) || (/\.(mid|midi)$/i.test(file.name) && openName !== "ai")) {
-      openDrawer("mix");
-      await handleUploadFile(file);
-    } else if (/\.(mp3|wav|flac|m4a|ogg|mp4|webm|mid|midi)$/i.test(file.name)) {
-      openDrawer("ai");
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      $("aiAudioFile").files = dt.files;
-      updateAiParamsSummary();
-      await attachAudioToCurrentChat(file);
-    }
-  });
-
-  // ---------- OpenAI 兼容 AI 协作对话框（272K 上下文 + 上下文压缩）与扒谱流水线 ----------
-  const dot = $("providerDot");
-  const provName = $("providerName");
-  const provSub = $("providerSub");
-  const startBtn = $("aiStart");
-  const stopBtn = $("aiStop");
-  const loadResultBtn = $("aiLoadResult");
-  const steerBtn = $("aiSteerBtn");
-
-  const chatList = $("aiChatList");
-  const chatInput = $("aiChatInput");
-  const chatSendBtn = $("aiChatSend");
-  const chatCtxBadge = $("chatCtxBadge");
-  const chatCtxFill = $("chatCtxFill");
-  const chatComposerHint = $("chatComposerHint");
-  const btnCompactCtx = $("btnCompactCtx");
-  const btnNewChat = $("btnNewChat");
-  const btnChatAttachAudio = $("btnChatAttachAudio");
-  const chatAudioChip = $("chatAudioChip");
-  const chatAudioText = $("chatAudioText");
-  const btnRemoveChatAudio = $("btnRemoveChatAudio");
-
-  let activeJobId = null;
-  let lastFinishedJobId = null;
-  let lastScoreId = null;
-  let closeStream = null;
-  let activeJobCard = null;
-  let deltaChars = 0;
-
-  let chatSessionId = null;
-  let chatSession = null;
-  let chatStreaming = false;
-  let chatCompacting = false;
-  let chatAbortCtrl = null;
-  let defaultContextWindow = 272000;
-  let audioUploadingPromise = null;
-  let lastUploadedFileSig = "";
-
-  function escapeHtml(str) {
-    return String(str ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function renderSafeMarkdown(rawText) {
-    const text = String(rawText ?? "");
-    if (!text) return "";
-    // 先切分围栏代码块，避免内部被行内规则改写
-    const segments = [];
-    const fenceRe = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g;
-    let lastIdx = 0;
-    let match;
-    while ((match = fenceRe.exec(text)) !== null) {
-      if (match.index > lastIdx) {
-        segments.push({ type: "text", value: text.slice(lastIdx, match.index) });
-      }
-      segments.push({ type: "code", lang: match[1] || "", value: match[2] || "" });
-      lastIdx = fenceRe.lastIndex;
-    }
-    if (lastIdx < text.length) {
-      segments.push({ type: "text", value: text.slice(lastIdx) });
-    }
-
-    const formatInline = (s) =>
-      escapeHtml(s)
-        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
-
-    const htmlParts = [];
-    for (const seg of segments) {
-      if (seg.type === "code") {
-        htmlParts.push(`<pre><code>${escapeHtml(seg.value.trim())}</code></pre>`);
-        continue;
-      }
-      const blocks = seg.value.trim().split(/\n{2,}/);
-      for (const blk of blocks) {
-        const lines = blk.split("\n").filter((l) => l.trim().length > 0);
-        if (!lines.length) continue;
-        const isUl = lines.every((l) => /^\s*[-*•]\s+/.test(l));
-        const isOl = lines.every((l) => /^\s*\d+[.)]\s+/.test(l));
-        if (isUl) {
-          htmlParts.push(
-            `<ul>${lines.map((l) => `<li>${formatInline(l.replace(/^\s*[-*•]\s+/, ""))}</li>`).join("")}</ul>`
-          );
-        } else if (isOl) {
-          htmlParts.push(
-            `<ol>${lines.map((l) => `<li>${formatInline(l.replace(/^\s*\d+[.)]\s+/, ""))}</li>`).join("")}</ol>`
-          );
-        } else {
-          htmlParts.push(`<p>${lines.map((l) => formatInline(l)).join("<br>")}</p>`);
-        }
-      }
-    }
-    return htmlParts.join("");
-  }
-
-  function fmtTokensShort(n) {
-    const num = Math.max(0, Number(n) || 0);
-    if (num >= 100000) return `${Math.round(num / 1000)}K`;
-    if (num >= 1000) return `${(num / 1000).toFixed(1)}K`;
-    return String(num);
-  }
-
-  function buildScoreContextPayload() {
-    const audioFile = $("aiAudioFile")?.files?.[0] || null;
-    return {
-      scoreId: currentMeta?.id || "",
-      title: currentMeta?.title || "",
-      subtitleCn: sanitizeOriginSubtitle(currentMeta?.subtitleCn),
-      subtitleEn: sanitizeOriginSubtitle(currentMeta?.subtitleEn),
-      composer: sanitizeCreditName(currentMeta?.composer),
-      arranger: sanitizeCreditName(currentMeta?.arranger),
-      keySignature: fmtKeySignature(currentMeta?.keySignature),
-      timeSignature: fmtTimeSignature(currentMeta?.timeSignature),
-      totalMeasures: currentMeta?.totalMeasures || currentMeta?.measureCount || transport.starts.length,
-      parts: (currentMeta?.parts || []).map((p) => ({ slug: p.slug, name: p.name })),
-      attachedAudioName: audioFile ? audioFile.name : undefined,
-    };
-  }
-
-  function updateContextMeter(stats) {
-    const limit = stats?.limitTokens || defaultContextWindow || 272000;
-    const used = stats?.usedTokens || 0;
-    const pct = Math.max(0, Math.min(100, Number(stats?.percent ?? (used / limit) * 100)));
-    const compactCount = stats?.compactionCount || 0;
-    const activeMsgs = stats?.activeMessages || 0;
-
-    if (chatCtxBadge) {
-      chatCtxBadge.textContent = `${fmtTokensShort(used)} / ${fmtTokensShort(limit)}`;
-      chatCtxBadge.classList.toggle("is-warn", pct >= 70 && pct < 85);
-      chatCtxBadge.classList.toggle("is-high", pct >= 85);
-      chatCtxBadge.title = `上下文占用：${used.toLocaleString()} / ${limit.toLocaleString()} tokens（${pct.toFixed(1)}%），已压缩 ${compactCount} 次，自动压缩：${stats?.autoCompact === false ? "关闭" : "开启"}`;
-    }
-    if (chatCtxFill) {
-      chatCtxFill.style.width = `${Math.max(used > 0 ? 1.5 : 0, pct).toFixed(2)}%`;
-      chatCtxFill.classList.toggle("is-warn", pct >= 70 && pct < 85);
-      chatCtxFill.classList.toggle("is-high", pct >= 85);
-    }
-    if (btnCompactCtx) {
-      btnCompactCtx.disabled = chatStreaming || chatCompacting || activeMsgs === 0;
-      btnCompactCtx.textContent = chatCompacting ? "压缩中…" : "压缩上下文";
-    }
-  }
-
-  function scrollChatToBottom() {
-    if (chatList) chatList.scrollTop = chatList.scrollHeight;
-  }
-
-  function clearChatEmptyState() {
-    const empty = chatList?.querySelector(".chat-empty");
-    if (empty) empty.remove();
-  }
-
-  function showChatEmptyState() {
-    if (!chatList) return;
-    chatList.innerHTML = `
-      <div class="chat-empty">
-        <p>在这里直接与模型交流编配方案、调性、乐器分工、段落与踏板细节。</p>
-        <p class="chat-empty__sub">上下文窗口 ${fmtTokensShort(defaultContextWindow)}，支持点击「压缩上下文」或输入 <code>/compact</code> 折叠历史；商定后点击上方「开始扒谱」会自动带入全部共识。</p>
-      </div>
-    `;
-  }
-
-  function attachScoreCardElement(parentEl, scoreCard) {
-    if (!parentEl || !scoreCard || !scoreCard.scoreId) return;
-    const card = document.createElement("div");
-    card.className = "chat-score-card";
-    card.innerHTML = `
-      <div>
-        <div class="chat-score-card__title">${escapeHtml(scoreCard.title || "已生成乐谱")}</div>
-        <div class="chat-score-card__sub">${scoreCard.totalMeasures || "?"} 小节 · ${scoreCard.partsCount || "?"} 声部 · 已入库</div>
-      </div>
-      <button class="btn btn--xs btn--primary" type="button">载入画布</button>
-    `;
-    const btn = card.querySelector("button");
-    btn.addEventListener("click", async () => {
-      btn.disabled = true;
-      btn.textContent = "载入中…";
-      try {
-        await onLoadScore(scoreCard.scoreId, null);
-        closeDrawers();
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "载入画布";
-      }
-    });
-    parentEl.appendChild(card);
-  }
-
-  function fileSignature(file) {
-    return file ? `${file.name}:${file.size}:${file.lastModified}` : "";
-  }
-
-  function renderChatAudioChip(state = null) {
-    if (!chatAudioChip || !chatAudioText) return;
-    if (!state) {
-      chatAudioChip.style.display = "none";
-      chatAudioChip.className = "chat-audio-chip";
-      chatAudioText.textContent = "";
-      return;
-    }
-    chatAudioChip.style.display = "flex";
-    chatAudioChip.className = `chat-audio-chip${state.status === "loading" ? " is-loading" : state.status === "ready" ? " is-ready" : state.status === "error" ? " is-err" : ""}`;
-    if (btnRemoveChatAudio) btnRemoveChatAudio.style.display = state.status === "loading" ? "none" : "";
-
-    if (state.status === "loading") {
-      chatAudioText.textContent = `正在解析「${state.filename}」（FFmpeg 声学提取）…`;
-    } else if (state.status === "ready" && state.attachedAudio) {
-      const a = state.attachedAudio;
-      const dur = fmtTime(a.durationSeconds || 0);
-      const bpm = a.estimatedBpm ? `${a.estimatedBpm} BPM` : "";
-      const key = a.keySignature?.name || "";
-      const bars = a.totalMeasures ? `${a.totalMeasures} 小节` : "";
-      const metaStr = [dur, bpm, key, bars].filter(Boolean).join(" · ");
-      chatAudioText.textContent = `${a.filename}${metaStr ? ` · ${metaStr}` : ""}`;
-      chatAudioChip.title = a.humanSummary || a.filename;
-    } else if (state.status === "error") {
-      chatAudioText.textContent = state.message || "音频解析失败";
-    }
-  }
-
-  async function attachAudioToCurrentChat(file) {
-    if (!file) return null;
-    const sig = fileSignature(file);
-    const run = (async () => {
-      const sess = await ensureChatSession(false);
-      if (!sess) return null;
-      renderChatAudioChip({ status: "loading", filename: file.name });
-      if (btnChatAttachAudio) btnChatAttachAudio.disabled = true;
-      try {
-        const res = await uploadChatAttachment(sess.sessionId, file);
-        lastUploadedFileSig = sig;
-        if (chatSession) {
-          chatSession.attachedAudio = res.attachedAudio || null;
-          if (res.contextStats) chatSession.contextStats = res.contextStats;
-        }
-        renderChatAudioChip({ status: "ready", attachedAudio: res.attachedAudio });
-        if (res.contextStats) updateContextMeter(res.contextStats);
-        if (res.notice) {
-          appendNoticeCard(res.notice.content, {
-            kind: "done",
-            summary: res.notice.summary || "",
-            summaryLabel: res.notice.summaryLabel || "查看已提取的声学与乐理特征",
-          });
-        }
-        updateAiParamsSummary();
-        return res;
-      } catch (err) {
-        renderChatAudioChip({ status: "error", message: `解析失败：${err.message}` });
-        appendNoticeCard(`音频解析失败：${err.message}`, { kind: "err" });
-        return null;
-      } finally {
-        if (btnChatAttachAudio) btnChatAttachAudio.disabled = false;
-      }
-    })();
-
-    audioUploadingPromise = run;
-    try {
-      return await run;
-    } finally {
-      if (audioUploadingPromise === run) audioUploadingPromise = null;
-    }
-  }
-
-  function appendNoticeCard(text, { kind = "info", summary = "", summaryLabel = "查看压缩保留的音乐共识摘要" } = {}) {
-    if (!chatList) return null;
-    clearChatEmptyState();
-    const el = document.createElement("div");
-    el.className = `chat-notice${kind === "err" ? " chat-notice--err" : kind === "done" ? " chat-notice--done" : ""}`;
-    const mainP = document.createElement("div");
-    mainP.textContent = text;
-    el.appendChild(mainP);
-    if (summary) {
-      const det = document.createElement("details");
-      const sum = document.createElement("summary");
-      sum.textContent = summaryLabel;
-      const body = document.createElement("div");
-      body.className = "chat-notice__summary";
-      body.textContent = summary;
-      det.appendChild(sum);
-      det.appendChild(body);
-      el.appendChild(det);
-    }
-    chatList.appendChild(el);
-    scrollChatToBottom();
-    return el;
-  }
-
-  function renderMessageNode(msg) {
-    if (!chatList) return null;
-    if (msg.role === "system_notice") {
-      return appendNoticeCard(msg.content || "系统通知", {
-        kind: msg.kind === "compaction" ? "info" : "done",
-        summary: msg.summary || "",
-        summaryLabel:
-          msg.summaryLabel ||
-          (msg.kind === "audio_attachment" ? "查看已提取的声学与乐理特征" : "查看压缩保留的音乐共识摘要"),
-      });
-    }
-    clearChatEmptyState();
-    const wrap = document.createElement("div");
-    wrap.className = `chat-msg chat-msg--${msg.role === "user" ? "user" : "assistant"}${msg.inContext === false ? " is-archived" : ""}`;
-    if (msg.id) wrap.dataset.msgId = msg.id;
-
-    const meta = document.createElement("div");
-    meta.className = "chat-msg__meta";
-    meta.textContent = msg.role === "user" ? "我" : msg.model || "AI 制谱顾问";
-    if (msg.inContext === false) {
-      const tag = document.createElement("span");
-      tag.className = "chat-msg__tag";
-      tag.textContent = "已压缩";
-      meta.appendChild(tag);
-    }
-
-    const bubble = document.createElement("div");
-    bubble.className = "chat-msg__bubble";
-
-    if (msg.reasoning) {
-      const det = document.createElement("details");
-      det.className = "chat-reasoning";
-      const sum = document.createElement("summary");
-      sum.textContent = "思考过程";
-      const rBody = document.createElement("div");
-      rBody.className = "chat-reasoning__body";
-      rBody.textContent = msg.reasoning;
-      det.appendChild(sum);
-      det.appendChild(rBody);
-      bubble.appendChild(det);
-    }
-
-    const contentDiv = document.createElement("div");
-    contentDiv.className = "chat-msg__content";
-    contentDiv.innerHTML = renderSafeMarkdown(msg.content || "");
-    bubble.appendChild(contentDiv);
-
-    if (msg.scoreCard) {
-      attachScoreCardElement(bubble, msg.scoreCard);
-    }
-
-    wrap.appendChild(meta);
-    wrap.appendChild(bubble);
-    chatList.appendChild(wrap);
-    scrollChatToBottom();
-    return { wrap, bubble, contentDiv };
-  }
-
-  function renderSessionHistory(session) {
-    if (!chatList) return;
-    chatSession = session;
-    chatSessionId = session?.sessionId || null;
-    if (chatSessionId) {
-      try {
-        window.localStorage?.setItem("astra.activeChatSessionId", chatSessionId);
-      } catch {
-        /* ignore */
-      }
-    }
-    const msgs = session?.messages || [];
-    if (!msgs.length) {
-      showChatEmptyState();
-    } else {
-      chatList.innerHTML = "";
-      for (const m of msgs) renderMessageNode(m);
-    }
-    if (session?.attachedAudio) {
-      renderChatAudioChip({ status: "ready", attachedAudio: session.attachedAudio });
-    } else {
-      renderChatAudioChip(null);
-    }
-    updateAiParamsSummary();
-    updateContextMeter(session?.contextStats);
-  }
-
-  async function ensureChatSession(forceNew = false) {
-    if (!forceNew && chatSessionId && chatSession) return chatSession;
-    if (!forceNew) {
-      let savedId = null;
-      try {
-        savedId = window.localStorage?.getItem("astra.activeChatSessionId");
-      } catch {
-        /* ignore */
-      }
-      if (savedId) {
-        const existing = await getChatSession(savedId);
-        if (existing) {
-          renderSessionHistory(existing);
-          return existing;
-        }
-      }
-    }
-    const created = await createChatSession({ scoreContext: buildScoreContextPayload() });
-    renderSessionHistory(created);
-    return created;
-  }
-
-  function setChatStreamingState(streaming) {
-    chatStreaming = streaming;
-    if (chatSendBtn) {
-      chatSendBtn.textContent = streaming ? "停止" : "发送";
-      chatSendBtn.classList.toggle("btn--primary", !streaming);
-    }
-    if (chatComposerHint) {
-      chatComposerHint.textContent = streaming
-        ? "模型正在思考并流式回复…"
-        : activeJobId
-          ? "扒谱进行中，可继续对话或点「纠偏重出」"
-          : "对话共识将自动传入扒谱";
-    }
-    updateContextMeter(chatSession?.contextStats);
-  }
-
-  async function runContextCompaction(instructions = "") {
-    if (chatStreaming || chatCompacting) return;
-    const sess = await ensureChatSession(false);
-    if (!sess) return;
-    chatCompacting = true;
-    updateContextMeter(chatSession?.contextStats);
-    try {
-      const res = await compactChatSession(sess.sessionId, { instructions });
-      const fresh = await getChatSession(sess.sessionId);
-      if (fresh) {
-        renderSessionHistory(fresh);
-      } else if (res.contextStats) {
-        updateContextMeter(res.contextStats);
-      }
-      if (!res.compacted && res.reason) {
-        appendNoticeCard(res.reason);
-      }
-    } catch (err) {
-      appendNoticeCard(`上下文压缩失败：${err.message}`, { kind: "err" });
-    } finally {
-      chatCompacting = false;
-      updateContextMeter(chatSession?.contextStats);
-    }
-  }
-
-  async function sendChatPrompt(overrideText = null) {
-    if (chatStreaming) {
-      if (chatAbortCtrl) chatAbortCtrl.abort();
-      if (chatSessionId) await stopChatSession(chatSessionId);
-      return;
-    }
-    const text = String(overrideText ?? chatInput.value ?? "").trim();
-    if (!text) return;
-
-    const sess = await ensureChatSession(false);
-    if (!sess) return;
-
-    // 若用户刚选了音频尚未完成上传解析，先等待声学提取完成，确保模型一定能读到真实音频内容
-    if (audioUploadingPromise) {
-      await audioUploadingPromise;
-    } else {
-      const pendingFile = $("aiAudioFile")?.files?.[0] || null;
-      if (pendingFile && fileSignature(pendingFile) !== lastUploadedFileSig) {
-        await attachAudioToCurrentChat(pendingFile);
-      }
-    }
-
-    chatInput.value = "";
-    autoResizeChatInput();
-
-    // 若用户输入 /compact，通过流式接口执行并刷新整段历史
-    const isCompactCmd = /^\/compact(?:\s|$)/i.test(text);
-    if (!isCompactCmd) {
-      renderMessageNode({ role: "user", content: text, inContext: true });
-    }
-
-    let assistantWrap = null;
-    let assistantBubble = null;
-    let assistantContentDiv = null;
-    let reasoningDetails = null;
-    let reasoningBody = null;
-    let accContent = "";
-    let accReasoning = "";
-    let liveNotice = null;
-
-    const ensureAssistantBubble = () => {
-      if (assistantWrap) return;
-      clearChatEmptyState();
-      assistantWrap = document.createElement("div");
-      assistantWrap.className = "chat-msg chat-msg--assistant";
-      const metaEl = document.createElement("div");
-      metaEl.className = "chat-msg__meta";
-      metaEl.textContent = $("cfgModel")?.value?.trim() || "AI 制谱顾问";
-      assistantBubble = document.createElement("div");
-      assistantBubble.className = "chat-msg__bubble";
-      assistantContentDiv = document.createElement("div");
-      assistantContentDiv.className = "chat-msg__content";
-      assistantContentDiv.innerHTML = '<span class="chat-streaming-dot"></span>';
-      assistantBubble.appendChild(assistantContentDiv);
-      assistantWrap.appendChild(metaEl);
-      assistantWrap.appendChild(assistantBubble);
-      chatList.appendChild(assistantWrap);
-      scrollChatToBottom();
-    };
-
-    chatAbortCtrl = new AbortController();
-    setChatStreamingState(true);
-
-    try {
-      await streamChatMessage(
-        sess.sessionId,
-        {
-          content: text,
-          scoreContext: buildScoreContextPayload(),
-        },
-        (ev) => {
-          const d = ev.data || {};
-          if (ev.type === "session") {
-            if (d.contextStats) {
-              if (chatSession) chatSession.contextStats = d.contextStats;
-              updateContextMeter(d.contextStats);
-            }
-            if (!isCompactCmd) ensureAssistantBubble();
-          } else if (ev.type === "compact_start") {
-            liveNotice = appendNoticeCard(d.message || "正在压缩历史上下文…");
-          } else if (ev.type === "compact_done") {
-            if (liveNotice) {
-              liveNotice.remove();
-              liveNotice = null;
-            }
-            if (d.compacted && d.notice) {
-              appendNoticeCard(d.notice.content, { summary: d.notice.summary || d.summary || "" });
-              // 同步将此前可见消息标记为已压缩样式
-              chatList.querySelectorAll(".chat-msg:not(.is-archived)").forEach((el) => {
-                el.classList.add("is-archived");
-                const mEl = el.querySelector(".chat-msg__meta");
-                if (mEl && !mEl.querySelector(".chat-msg__tag")) {
-                  const tag = document.createElement("span");
-                  tag.className = "chat-msg__tag";
-                  tag.textContent = "已压缩";
-                  mEl.appendChild(tag);
-                }
-              });
-            } else if (d.reason) {
-              appendNoticeCard(d.reason);
-            }
-            if (d.contextStats) {
-              if (chatSession) chatSession.contextStats = d.contextStats;
-              updateContextMeter(d.contextStats);
-            }
-          } else if (ev.type === "status") {
-            if (d.message) appendNoticeCard(d.message);
-          } else if (ev.type === "reasoning") {
-            ensureAssistantBubble();
-            accReasoning += d.text || "";
-            if (!reasoningDetails) {
-              reasoningDetails = document.createElement("details");
-              reasoningDetails.className = "chat-reasoning";
-              const sum = document.createElement("summary");
-              sum.textContent = "思考过程";
-              reasoningBody = document.createElement("div");
-              reasoningBody.className = "chat-reasoning__body";
-              reasoningDetails.appendChild(sum);
-              reasoningDetails.appendChild(reasoningBody);
-              assistantBubble.insertBefore(reasoningDetails, assistantContentDiv);
-            }
-            reasoningBody.textContent = accReasoning;
-            reasoningBody.scrollTop = reasoningBody.scrollHeight;
-            scrollChatToBottom();
-          } else if (ev.type === "delta") {
-            ensureAssistantBubble();
-            accContent += d.text || "";
-            assistantContentDiv.innerHTML = `${renderSafeMarkdown(accContent)}<span class="chat-streaming-dot"></span>`;
-            scrollChatToBottom();
-          } else if (ev.type === "score_ready" && d.scoreCard) {
-            ensureAssistantBubble();
-            lastScoreId = d.scoreCard.scoreId;
-            loadResultBtn.style.display = "";
-            attachScoreCardElement(assistantBubble, d.scoreCard);
-            scrollChatToBottom();
-          } else if (ev.type === "done") {
-            if (assistantContentDiv) {
-              const finalText = d.assistantMessage?.content || accContent;
-              assistantContentDiv.innerHTML = finalText
-                ? renderSafeMarkdown(finalText)
-                : d.interrupted
-                  ? "<em>已中断回复。</em>"
-                  : "";
-            }
-            if (d.contextStats) {
-              if (chatSession) chatSession.contextStats = d.contextStats;
-              updateContextMeter(d.contextStats);
-            }
-          } else if (ev.type === "error") {
-            if (assistantWrap && !accContent) assistantWrap.remove();
-            appendNoticeCard(d.message || "模型回复失败", { kind: "err" });
-          }
-        },
-        chatAbortCtrl.signal
-      );
-
-      // 同步刷新后端会话对象确保本地缓存一致
-      const synced = await getChatSession(sess.sessionId);
-      if (synced) {
-        chatSession = synced;
-        updateContextMeter(synced.contextStats);
-        if (isCompactCmd) renderSessionHistory(synced);
-      }
-    } catch (err) {
-      if (err?.name !== "AbortError") {
-        if (assistantWrap && !accContent) assistantWrap.remove();
-        appendNoticeCard(`对话出错：${err.message || String(err)}`, { kind: "err" });
-      }
-    } finally {
-      chatAbortCtrl = null;
-      setChatStreamingState(false);
-    }
-  }
-
-  function autoResizeChatInput() {
-    if (!chatInput) return;
-    chatInput.style.height = "auto";
-    const h = Math.min(112, Math.max(50, chatInput.scrollHeight));
-    chatInput.style.height = `${h}px`;
-    chatInput.style.overflowY = chatInput.scrollHeight > 112 ? "auto" : "hidden";
-  }
-
-  function updateAiParamsSummary() {
-    const sum = $("aiParamsSummary");
-    if (!sum) return;
-    const f = $("aiAudioFile")?.files?.[0];
-    const parsedAudioName = chatSession?.attachedAudio?.filename || "";
-    const bars = ($("aiBars")?.value || "").trim();
-    const inst = ($("aiInstruments")?.value || "").trim();
-    const tags = [];
-    if (parsedAudioName) tags.push(`已解析 ${parsedAudioName}`);
-    else if (f) tags.push(`附件 ${f.name}`);
-    if (bars) tags.push(`${bars} 小节`);
-    if (inst) tags.push(inst);
-    sum.textContent = tags.length
-      ? `扒谱参数与音频附件（${tags.join(" · ")}）`
-      : "扒谱参数与音频附件（默认：模型自主小节与乐器）";
-  }
-
-  $("aiAudioFile")?.addEventListener("change", async () => {
-    updateAiParamsSummary();
-    const file = $("aiAudioFile")?.files?.[0] || null;
-    if (file) {
-      await attachAudioToCurrentChat(file);
-    }
-  });
-  btnChatAttachAudio?.addEventListener("click", () => {
-    $("aiAudioFile")?.click();
-  });
-  btnRemoveChatAudio?.addEventListener("click", async () => {
-    const fileEl = $("aiAudioFile");
-    if (fileEl) fileEl.value = "";
-    lastUploadedFileSig = "";
-    if (chatSessionId && chatSession?.attachedAudio) {
-      try {
-        const res = await removeChatAttachment(chatSessionId);
-        chatSession.attachedAudio = null;
-        if (res.contextStats) {
-          chatSession.contextStats = res.contextStats;
-          updateContextMeter(res.contextStats);
-        }
-      } catch {
-        /* ignore */
-      }
-    }
-    renderChatAudioChip(null);
-    updateAiParamsSummary();
-  });
-  $("aiBars")?.addEventListener("input", updateAiParamsSummary);
-  $("aiInstruments")?.addEventListener("input", updateAiParamsSummary);
-
-  if (chatInput) {
-    chatInput.addEventListener("input", autoResizeChatInput);
-    chatInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        sendChatPrompt();
-      }
-    });
-  }
-  if (chatSendBtn) {
-    chatSendBtn.addEventListener("click", () => sendChatPrompt());
-  }
-  if (btnCompactCtx) {
-    btnCompactCtx.addEventListener("click", () => runContextCompaction());
-  }
-  if (btnNewChat) {
-    btnNewChat.addEventListener("click", async () => {
-      if (chatStreaming && chatAbortCtrl) chatAbortCtrl.abort();
-      if (chatSessionId) await stopChatSession(chatSessionId);
-      const fileEl = $("aiAudioFile");
-      if (fileEl) fileEl.value = "";
-      lastUploadedFileSig = "";
-      renderChatAudioChip(null);
-      await ensureChatSession(true);
-    });
-  }
-
-  async function hydrateAiDrawer() {
-    const [h, cfg] = await Promise.all([getHealth(false), getAiConfig()]);
-    renderHealthBanner(h);
-    if (cfg) {
-      defaultContextWindow = Number(cfg.contextWindowTokens) || 272000;
-      $("cfgBaseUrl").value = cfg.baseUrl || "";
-      $("cfgModel").value = cfg.model || "gpt-6.3-astra";
-      $("cfgEffort").value = cfg.reasoningEffort || "medium";
-      if ($("cfgContextWindow")) $("cfgContextWindow").value = String(defaultContextWindow);
-      if ($("cfgCompactPct")) $("cfgCompactPct").value = String(Math.round((cfg.compactThresholdRatio ?? 0.85) * 100));
-      if ($("cfgAutoCompact")) $("cfgAutoCompact").checked = cfg.autoCompact !== false;
-      $("cfgHint").textContent = cfg.hasApiKey
-        ? `已配置密钥（来源：${cfg.apiKeySource}），上下文上限 ${fmtTokensShort(defaultContextWindow)}，修改后点击保存即刻热生效。`
-        : "尚未配置 API Key，请填入密钥并保存。";
-    }
-    await ensureChatSession(false);
-
-    // 后台刷新模型候选与真实探活
-    listAiModels().then((res) => {
-      if (!res || !Array.isArray(res.models)) return;
-      const dl = $("cfgModelList");
-      dl.innerHTML = res.models.map((m) => `<option value="${m.id}"></option>`).join("");
-    });
-    getHealth(true).then((live) => {
-      if (live) renderHealthBanner(live);
-    });
-  }
-
-  function renderHealthBanner(h) {
-    const ai = h && h.ai;
-    dot.className = "provider__dot";
-    if (ai && ai.ok) dot.classList.add("is-ok");
-    else if (ai && ai.configured && ai.reachable === null) dot.classList.add("is-ok");
-    else if (ai && ai.reachable === false) dot.classList.add("is-bad");
-    provName.textContent = "OpenAI-Compatible API";
-    provSub.textContent = ai
-      ? `${ai.baseUrl || "—"} · ${ai.model || "—"} (${ai.reasoningEffort || "medium"})${ai.modelAvailable === true ? " · 在线" : ai.configured ? "" : " · 未配置密钥"}`
-      : "本地服务不可达";
-  }
-
-  $("btnSaveAiCfg").addEventListener("click", async () => {
-    const hint = $("cfgHint");
-    hint.textContent = "正在保存配置…";
-    try {
-      const ctxVal = Number($("cfgContextWindow")?.value || 272000);
-      const compactPct = Number($("cfgCompactPct")?.value || 85);
-      const patch = {
-        baseUrl: $("cfgBaseUrl").value.trim(),
-        model: $("cfgModel").value.trim(),
-        reasoningEffort: $("cfgEffort").value,
-        contextWindowTokens: Number.isFinite(ctxVal) ? ctxVal : 272000,
-        autoCompact: Boolean($("cfgAutoCompact")?.checked),
-        compactThresholdRatio: Number.isFinite(compactPct) ? Math.max(0.5, Math.min(0.98, compactPct / 100)) : 0.85,
-      };
-      const keyVal = $("cfgApiKey").value.trim();
-      if (keyVal) patch.apiKey = keyVal;
-      const saved = await updateAiConfig(patch);
-      if (saved?.config?.contextWindowTokens) {
-        defaultContextWindow = saved.config.contextWindowTokens;
-      }
-      $("cfgApiKey").value = "";
-      hint.textContent = "配置已保存，正在重新探活…";
-      const live = await getHealth(true);
-      renderHealthBanner(live);
-      if (chatSessionId) {
-        const fresh = await getChatSession(chatSessionId);
-        if (fresh) updateContextMeter(fresh.contextStats);
-      }
-      hint.textContent = live?.ai?.ok
-        ? `连通正常（HTTP ${live.ai.statusCode}，${live.ai.modelsCount} 个模型，上下文 ${fmtTokensShort(defaultContextWindow)}）`
-        : `已保存，探活返回：${live?.ai?.error || "请检查网关"}`;
-    } catch (err) {
-      hint.textContent = `保存失败：${err.message}`;
-    }
-  });
-
-  $("btnTestAiCfg").addEventListener("click", async () => {
-    const hint = $("cfgHint");
-    hint.textContent = "正在测试网关连通性…";
-    const overrides = {
-      baseUrl: $("cfgBaseUrl").value.trim() || undefined,
-      model: $("cfgModel").value.trim() || undefined,
-      reasoningEffort: $("cfgEffort").value || undefined,
-    };
-    const keyVal = $("cfgApiKey").value.trim();
-    if (keyVal) overrides.apiKey = keyVal;
-    const res = await testAiConnection(overrides);
-    hint.textContent = res.ok
-      ? `测试通过！延迟 ${res.latencyMs} ms，共 ${res.modelsCount} 个模型，${res.model}${res.modelAvailable ? " 在线" : ""}`
-      : `测试未通过：${res.error || "连接失败"}`;
-  });
-
-  function ensureJobProgressBubble(titleText) {
-    clearChatEmptyState();
-    const wrap = document.createElement("div");
-    wrap.className = "chat-msg chat-msg--assistant";
-    const metaEl = document.createElement("div");
-    metaEl.className = "chat-msg__meta";
-    metaEl.textContent = "AI 扒谱流水线";
-    const bubble = document.createElement("div");
-    bubble.className = "chat-msg__bubble";
-    const linesBox = document.createElement("div");
-    linesBox.className = "chat-msg__content";
-    const headP = document.createElement("p");
-    headP.textContent = titleText;
-    linesBox.appendChild(headP);
-    bubble.appendChild(linesBox);
-    wrap.appendChild(metaEl);
-    wrap.appendChild(bubble);
-    chatList.appendChild(wrap);
-    scrollChatToBottom();
-    return { wrap, bubble, linesBox, deltaP: null };
-  }
-
-  function appendJobLogLine(text) {
-    if (!activeJobCard) activeJobCard = ensureJobProgressBubble("扒谱任务执行中…");
-    const p = document.createElement("p");
-    p.textContent = text;
-    activeJobCard.linesBox.appendChild(p);
-    scrollChatToBottom();
-    return p;
-  }
-
-  function finishJob(keepJobId = true) {
-    if (keepJobId && activeJobId) lastFinishedJobId = activeJobId;
-    activeJobId = null;
-    startBtn.disabled = false;
-    stopBtn.disabled = true;
-    if (closeStream) {
-      closeStream();
-      closeStream = null;
-    }
-    setChatStreamingState(chatStreaming);
-  }
-
-  function attachJobStream(jobId) {
-    if (closeStream) closeStream();
-    deltaChars = 0;
-    closeStream = subscribeTranscribe(jobId, (ev) => {
-      const d = ev.data || {};
-      if (ev.type === "status") {
-        appendJobLogLine(`状态：${d.message || d.status || ""}`);
-        if (d.status === "interrupted") finishJob(true);
-      } else if (ev.type === "log") {
-        appendJobLogLine(d.message || JSON.stringify(d));
-      } else if (ev.type === "reasoning") {
-        if (d.text) appendJobLogLine(`推理：${d.text.slice(0, 140)}`);
-      } else if (ev.type === "delta") {
-        deltaChars = d.totalChars || deltaChars + (d.text ? d.text.length : 0);
-        if (!activeJobCard) activeJobCard = ensureJobProgressBubble("扒谱任务执行中…");
-        if (!activeJobCard.deltaP) {
-          activeJobCard.deltaP = appendJobLogLine("");
-        }
-        activeJobCard.deltaP.textContent = `模型流式制谱中… 已接收 ${deltaChars} 字符`;
-        scrollChatToBottom();
-      } else if (ev.type === "artifact") {
-        const desc = Array.isArray(d.artifacts)
-          ? `已生成 ${d.artifacts.length} 个文件（${d.totalMeasures || "?"} 小节，${d.partsCount || "?"} 声部）`
-          : `已生成：${d.path || "中间产物"}`;
-        appendJobLogLine(desc);
-      } else if (ev.type === "done") {
-        lastScoreId = d.scoreId || d.meta?.id || null;
-        if (lastScoreId) {
-          loadResultBtn.style.display = "";
-          if (activeJobCard) {
-            attachScoreCardElement(activeJobCard.bubble, {
-              scoreId: lastScoreId,
-              title: d.meta?.title || "扒谱成品",
-              totalMeasures: d.meta?.totalMeasures || d.meta?.measureCount,
-              partsCount: (d.meta?.parts || []).length,
-            });
-          }
-        }
-        if (steerBtn) steerBtn.style.display = "";
-        scrollChatToBottom();
-        finishJob(true);
-      } else if (ev.type === "error") {
-        appendNoticeCard(d.message || "扒谱失败", { kind: "err" });
-        finishJob(true);
-      }
-    });
-  }
-
-  startBtn.addEventListener("click", async () => {
-    if (activeJobId) return;
-    const sess = await ensureChatSession(false);
-    startBtn.disabled = true;
-    loadResultBtn.style.display = "none";
-
-    // 若用户在统一对话框输入框里写好了要求尚未发送，直接作为本次扒谱要求并展示在对话流中
-    const draftPrompt = (chatInput?.value || "").trim();
-    if (draftPrompt && !/^\/compact(?:\s|$)/i.test(draftPrompt)) {
-      renderMessageNode({ role: "user", content: draftPrompt, inContext: true });
-      chatInput.value = "";
-      autoResizeChatInput();
-    }
-    const prompt = draftPrompt && !/^\/compact(?:\s|$)/i.test(draftPrompt) ? draftPrompt : "";
-    const mode = $("aiMode").value || "openai";
-    const barsRaw = $("aiBars").value.trim();
-    const bars = barsRaw && !/^(?:auto|自动|模型自主|模型决定|不限)$/i.test(barsRaw) ? barsRaw : "";
-    const instRaw = $("aiInstruments").value.trim();
-    const instruments =
-      instRaw && !/^(?:auto|自动|模型自主|模型决定|不限)$/i.test(instRaw) ? instRaw : "auto";
-    const audioFile = $("aiAudioFile").files?.[0] || null;
-    if (audioUploadingPromise) {
-      await audioUploadingPromise;
-    }
-    const alreadyUploadedInChat = Boolean(
-      chatSession?.attachedAudio && (!audioFile || fileSignature(audioFile) === lastUploadedFileSig)
-    );
-    const hasDialogHistory = Boolean(
-      sess?.contextStats?.totalMessages > 0 || sess?.compactedSummary || alreadyUploadedInChat
-    );
-
-    activeJobCard = ensureJobProgressBubble(
-      alreadyUploadedInChat
-        ? `已携带已解析音频「${chatSession.attachedAudio.filename}」与对话共识，正在创建 OpenAI 兼容扒谱任务…`
-        : hasDialogHistory
-          ? "已携带对话共识，正在创建 OpenAI 兼容扒谱任务…"
-          : "正在创建 OpenAI 兼容扒谱任务…"
-    );
-
-    try {
-      let payload;
-      if (audioFile && !alreadyUploadedInChat) {
-        const fd = new FormData();
-        fd.append("file", audioFile);
-        if (prompt) fd.append("prompt", prompt);
-        fd.append("mode", mode);
-        if (bars) fd.append("measuresHint", bars);
-        fd.append("instruments", instruments);
-        if (sess?.sessionId) fd.append("chatSessionId", sess.sessionId);
-        payload = fd;
-      } else {
-        payload = {
-          prompt:
-            prompt ||
-            (hasDialogHistory
-              ? ""
-              : currentMeta?.isEmpty
-                ? "创作一首精炼高质量总谱与独立分谱"
-                : `为《${currentMeta.title}》创作精炼高质量总谱与独立分谱`),
-          mode,
-          measuresHint: bars || undefined,
-          instruments,
-          chatSessionId: sess?.sessionId || undefined,
-          title: prompt || hasDialogHistory || currentMeta?.isEmpty ? undefined : currentMeta.title,
-        };
-      }
-
-      const data = await startTranscribe(payload);
-      const job = data.job || data;
-      activeJobId = job.jobId || job.id;
-      lastFinishedJobId = activeJobId;
-      stopBtn.disabled = false;
-      if (steerBtn) steerBtn.style.display = "";
-      appendJobLogLine(`任务 ${activeJobId} 已建立（模型 ${job.model || "gpt-6.3-astra"} / ${job.reasoningEffort || "medium"}）`);
-      attachJobStream(activeJobId);
-    } catch (err) {
-      appendNoticeCard(err.message || String(err), { kind: "err" });
-      startBtn.disabled = false;
-    }
-  });
-
-  stopBtn.addEventListener("click", async () => {
-    if (!activeJobId) return;
-    await interruptTranscribe(activeJobId);
-    appendNoticeCard("已发送中断指令。");
-    finishJob(true);
-  });
-
-  if (steerBtn) {
-    steerBtn.addEventListener("click", async () => {
-      const targetJob = activeJobId || lastFinishedJobId;
-      const text = (chatInput?.value || "").trim();
-      if (!targetJob || !text) {
-        chatInput?.focus();
-        return;
-      }
-      renderMessageNode({ role: "user", content: `【纠偏修订】${text}`, inContext: true });
-      chatInput.value = "";
-      autoResizeChatInput();
-      steerBtn.disabled = true;
-      activeJobCard = ensureJobProgressBubble("已提交纠偏指令，正在修订乐谱…");
-      try {
-        await steerTranscribe(targetJob, text);
-        activeJobId = targetJob;
-        startBtn.disabled = true;
-        stopBtn.disabled = false;
-        if (!closeStream) attachJobStream(targetJob);
-      } catch (err) {
-        appendNoticeCard(`纠偏失败：${err.message}`, { kind: "err" });
-      } finally {
-        steerBtn.disabled = false;
-      }
-    });
-  }
-
-  loadResultBtn.addEventListener("click", async () => {
-    if (!lastScoreId) return;
-    loadResultBtn.disabled = true;
-    try {
-      await onLoadScore(lastScoreId, null);
-      closeDrawers();
-    } finally {
-      loadResultBtn.disabled = false;
-    }
+    if (webEdition) return;
+    if (!/\.(musicxml|xml|mxl|mid|midi)$/i.test(file.name)) return;
+    openDrawer("library");
+    await handleUploadFile(file);
   });
 
   // 初始渲染当前曲目头部与刻度
-  renderScoreHeaderAndTicks(meta, null);
+  renderScoreHeaderAndTicks(meta, activePartSlug);
 
   return {
     updateChrome,
+    cancelScoreDrag: scoreNavigation.cancel,
     openDrawer,
     closeDrawers,
     reveal,
     setScoreState: renderScoreHeaderAndTicks,
+    refreshSoundFontPresets,
+    syncStageInstrumentToPart,
+    applyFlProjectMatch,
   };
 }

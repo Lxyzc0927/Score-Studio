@@ -49,7 +49,13 @@ const INSTRUMENT_KEYWORDS = [
   { re: /viola|中提琴|vla/i, preset: { program: 41, family: 'strings', slug: 'viola', clef: 'alto', staves: 1 } },
   { re: /cello|violoncello|大提琴|vc/i, preset: { program: 42, family: 'strings', slug: 'cello', clef: 'bass', staves: 1 } },
   { re: /flute|长笛|fl\b/i, preset: { program: 73, family: 'woodwind', slug: 'flute', clef: 'treble', staves: 1 } },
+  { re: /whistle|哨笛/i, preset: { program: 78, family: 'woodwind', slug: 'tin-whistle', clef: 'treble', staves: 1 } },
+  { re: /oboe|双簧管|ob\b/i, preset: { program: 68, family: 'woodwind', slug: 'oboe', clef: 'treble', staves: 1 } },
   { re: /clarinet|单簧管|cl\b/i, preset: { program: 71, family: 'woodwind', slug: 'clarinet', clef: 'treble', staves: 1 } },
+  { re: /bassoon|巴松|bsn\b/i, preset: { program: 70, family: 'woodwind', slug: 'bassoon', clef: 'bass', staves: 1 } },
+  { re: /wind\s*ensemble|woodwind|木管合奏/i, preset: { program: 73, family: 'woodwind', slug: 'wind-ensemble', clef: 'treble', staves: 1 } },
+  { re: /choir|vocal|soprano|合唱|人声/i, preset: { program: 52, family: 'voice', slug: 'choir', clef: 'treble', staves: 1 } },
+  { re: /celesta|glass|crystal|music\s*box|钟琴|水晶钟/i, preset: { program: 10, family: 'pitched-percussion', slug: 'glass-crystal', clef: 'treble', staves: 1 } },
   { re: /sax|萨克斯/i, preset: { program: 65, family: 'woodwind', slug: 'alto-sax', clef: 'treble', staves: 1 } },
   { re: /trumpet|小号/i, preset: { program: 56, family: 'brass', slug: 'trumpet', clef: 'treble', staves: 1 } },
   { re: /horn|圆号/i, preset: { program: 60, family: 'brass', slug: 'french-horn', clef: 'treble', staves: 1 } },
@@ -85,9 +91,11 @@ export function inferInstrumentProfile(name = '', programHint = null, isPercussi
       return { program: exact.program, family: exact.family, slug: exact.slug, clef: exact.clef, staves: exact.staves, isPercussion: false };
     }
     if (p >= 0 && p <= 7) return { program: p, family: 'keyboard', slug: 'piano', clef: 'grand', staves: 2, isPercussion: false };
+    if (p >= 8 && p <= 15) return { program: p, family: 'pitched-percussion', slug: 'glass-crystal', clef: 'treble', staves: 1, isPercussion: false };
     if (p >= 24 && p <= 31) return { program: p, family: 'guitar', slug: 'guitar', clef: 'treble', staves: 1, isPercussion: false };
     if (p >= 32 && p <= 39) return { program: p, family: 'bass', slug: 'bass', clef: 'bass', staves: 1, isPercussion: false };
     if (p >= 40 && p <= 51) return { program: p, family: 'strings', slug: 'strings', clef: 'treble', staves: 1, isPercussion: false };
+    if (p >= 52 && p <= 55) return { program: p, family: 'voice', slug: 'choir', clef: 'treble', staves: 1, isPercussion: false };
     if (p >= 56 && p <= 63) return { program: p, family: 'brass', slug: 'brass', clef: 'treble', staves: 1, isPercussion: false };
     if (p >= 64 && p <= 79) return { program: p, family: 'woodwind', slug: 'woodwind', clef: 'treble', staves: 1, isPercussion: false };
   }
@@ -229,7 +237,7 @@ export function validateMusicXml(xml) {
 const NON_ORIGIN_PATTERNS = [
   /^(?:无|暂无|未知|不详|单曲|独立单曲|原创|原创单曲|纯音乐|器乐曲|钢琴曲|未标注)$/i,
   /^(?:none|n\/a|na|null|undefined|unknown|single|original|original\s+single|standalone|untitled|-+|—+)$/i,
-  /^(?:imported\s+midi|local\s+dsp(?:\s+baseline)?(?:\s+transcription)?|本地声学初稿|ai\s*扒谱|ai\s*编配|ai\s*transcription)$/i
+  /^imported\s+midi$/i
 ];
 
 export function sanitizeOriginSubtitle(value) {
@@ -242,12 +250,12 @@ export function sanitizeOriginSubtitle(value) {
 }
 
 /**
- * 清洗作曲 / 编曲署名：过滤占位词以及 AI 模型/工具兜底字符串，无明确人名则置空 ""
+ * 清洗作曲和编曲署名，过滤占位词及工具名。
  */
 const NON_CREDIT_PATTERNS = [
   /^(?:无|暂无|未知|不详|佚名|未标注|无改编|原曲|无编曲)$/i,
   /^(?:none|n\/a|na|null|undefined|unknown|unknown\s+composer|unknown\s+arranger|anonymous|-+|—+)$/i,
-  /^(?:astra\s+local\s+dsp|astra\s+score\s+studio|local\s+dsp|ai\s*扒谱|ai\s*编配)$/i,
+  /^astra\s+score\s+studio$/i,
   /\/\s*astra\s+score\s+studio$/i
 ];
 
@@ -679,20 +687,6 @@ export function parseDurationBeats(value, fallback = 1) {
   }
   const num = Number(s);
   return Number.isFinite(num) && num > 0 ? num : fallback;
-}
-
-/**
- * 轻度清洗 LLM 输出的原始 MusicXML（剥离 Markdown 围栏、转义裸露 & 符号）
- */
-export function sanitizeRawMusicXml(rawXml) {
-  let xml = String(rawXml || '').trim();
-  xml = xml.replace(/^```(?:xml|musicxml)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  // 转义非合法实体的裸 &
-  xml = xml.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
-  if (!xml.startsWith('<?xml') && /<score-partwise\b/i.test(xml)) {
-    xml = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`;
-  }
-  return xml;
 }
 
 export function decomposeDurationTicks(totalTicks, divisions = 8) {
