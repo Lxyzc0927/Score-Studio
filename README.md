@@ -1,3 +1,5 @@
+> **提交归属说明**：关于近期提交作者归属显示错误的致歉与修正，请见[公开说明 Issue #1](https://github.com/Lxyzc0927/Score-Studio/issues/1)。
+
 # Astra Score Studio
 
 Astra Score Studio 在本机显示和播放乐谱。你可以跟随五线谱和 88 键钢琴练习，切换单乐器分谱，或为合奏中的每个声部选择音色、调节音量。
